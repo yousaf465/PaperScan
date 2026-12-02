@@ -1,12 +1,7 @@
-# PaperScan — Android document scanner
+# PaperScan v1.1
 
-Native Java Android scanner using Google ML Kit document scanning and bundled Latin OCR. No account or server required.
+Android document scanner: automatic crop, multi-page scanning, local document gallery with thumbnails, search by name or recognized text, rename and delete. JPEG/PNG export for current page, searchable PDF export for all pages and editable English OCR/TXT export. Searchable PDF runs OCR on export and preserves page images; edited TXT does not change the spatial OCR layer. Results depend on OCR accuracy. Documents are kept in private app storage until deleted or the app is uninstalled. Existing saved scans are recognized when an in-place update is possible.
 
-Features: automatic edge selection and capture, perspective correction, manual corner adjustment, gallery import, up to 20 pages, JPEG/PNG for the selected page, PDF for all pages, English OCR with edit/copy/TXT export. Latest scan is kept locally until replaced or cleared.
+Android 6.0+, Google Play services and 1.7 GB RAM. Scanner may require an initial download.
 
-Requirements: Android 6.0+, Google Play services and at least 1.7 GB total RAM. Initial scanner component download may require internet. PDFs are image-based; OCR text is exported separately.
-
-## Build
-Open Actions > Build Android APK. Select a successful run and download PaperScan-debug-apk, then extract app-debug.apk. Alternatively run gradle --no-daemon :app:assembleDebug with Gradle 8.9, JDK 17, and Android SDK 35.
-
-The debug APK is for sideloading. Enable installation from the app used to open it only if you trust the source. Test scanning and OCR on a real device.
+Build: Actions > Build Android APK > successful run > PaperScan-debug-apk. Extract app-debug.apk. GitHub runners may create different debug signing keys; export existing scans before uninstalling an older version if Android refuses the update. Device testing required.

@@ -52,7 +52,9 @@ public class MainActivity extends Activity {
     private TextView status, pageLabel, empty, subtitle;
     private ImageView preview;
     private EditText ocrText;
-    private Button scanButton, prev, next, jpeg, png, pdf, recognize, copy, txt, clear;
+    private Button scanButton, prev, next, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename;
+    private TextView documentTitle;
+    private boolean textDirty, loadingText;
     private ProgressBar progress;
     private LinearLayout content;
 
@@ -117,6 +119,9 @@ public class MainActivity extends Activity {
         add(text("Document scanner", 29, INK, true), 5);
         subtitle = text("Auto crop  ·  Multi-page  ·  English OCR", 14, MUTED, false); add(subtitle, 4);
         scanButton = button("+  Scan document / import", true, v -> startScan()); add(scanButton, 18);
+        gallery=button("Document gallery",false,v->openGallery());add(gallery,8);
+        documentTitle=text("No document selected",17,INK,true);add(documentTitle,12);
+        rename=button("Rename document",false,v->{if(session!=null)renameDocument(session,null);});add(rename,6);
         LinearLayout statusRow = new LinearLayout(this); statusRow.setGravity(Gravity.CENTER_VERTICAL);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall); progress.setVisibility(View.GONE);
         statusRow.addView(progress, new LinearLayout.LayoutParams(dp(22), dp(22)));
@@ -131,9 +136,9 @@ public class MainActivity extends Activity {
         prev = button("‹ Previous", false, v -> { if (page > 0) {page--; showPage();} });
         next = button("Next ›", false, v -> { if (page + 1 < pageCount) {page++; showPage();} }); add(row(prev,next),6);
         add(text("Export", 19, INK, true), 18);
-        add(text("Images: current page. PDF: all scanned pages.", 13, MUTED, false), 4);
+        add(text("Images: current page. Searchable PDF: all pages with automatic English OCR.", 13, MUTED, false), 4);
         jpeg = button("JPEG", false, v -> requestSave("jpeg")); png = button("PNG", false, v -> requestSave("png"));
-        pdf = button("PDF", false, v -> requestSave("pdf")); add(row(jpeg,png,pdf), 8);
+        pdf = button("PDF + OCR", false, v -> requestSave("pdf")); add(row(jpeg,png,pdf), 8);
         add(text("English text recognition", 19, INK, true), 20);
         recognize = button("Recognize text · all pages", true, v -> runOcr()); add(recognize, 8);
         ocrText = new EditText(this); ocrText.setTextSize(15); ocrText.setTextColor(INK); ocrText.setHint("Recognized text appears here. You can edit it before exporting.");
@@ -142,11 +147,11 @@ public class MainActivity extends Activity {
         ocrText.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
             public void onTextChanged(CharSequence s,int start,int before,int count) { if (copy != null) refreshControls(); }
-            public void afterTextChanged(android.text.Editable e) {}
+            public void afterTextChanged(android.text.Editable e) {if(!loadingText && session!=null)textDirty=true;}
         });
         copy = button("Copy text", false, v -> { ClipboardManager cm = (ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText("Scanned text",ocrText.getText().toString())); toast("Text copied"); });
         txt = button("Save TXT", false, v -> requestSave("txt")); add(row(copy,txt),8);
-        clear = button("Clear current scan", false, v -> confirmClear()); add(clear, 18);
+        clear = button("Delete current document", false, v -> confirmClear()); add(clear, 18);
         add(text("Scans and OCR are processed on your device. Scanner components may require an initial Google Play services download.", 12, MUTED, false), 12);
         content.setFocusableInTouchMode(true); content.requestFocus(); refreshControls();
     }
@@ -155,12 +160,13 @@ public class MainActivity extends Activity {
     private void restoreScan() {
         String name = prefs.getString("session", null);
         if (name == null || !name.startsWith("scan-")) return;
-        File dir = new File(getFilesDir(),name); int count = prefs.getInt("pages",0);
+        File dir = new File(getFilesDir(),name); int count = validPageCount(dir);
         if (count < 1 || count > 20 || !new File(dir,"document.pdf").isFile()) return;
         for(int i=0;i<count;i++) if(!pageFile(dir,i).isFile()) return;
         session=dir; pageCount=count;
     }
     private void showPage() {
+        documentTitle.setText(session==null?"No document selected":titleFor(session));
         preview.setImageDrawable(null);
         if(previewBitmap!=null){previewBitmap.recycle(); previewBitmap=null;}
         if(pageCount>0 && session!=null) {
@@ -178,7 +184,7 @@ public class MainActivity extends Activity {
     private void refreshControls() {
         if(scanButton==null||clear==null)return;
         boolean has=pageCount>0 && !busy;
-        scanButton.setEnabled(!busy); prev.setEnabled(has&&page>0); next.setEnabled(has&&page+1<pageCount);
+        scanButton.setEnabled(!busy);gallery.setEnabled(!busy);rename.setEnabled(has); prev.setEnabled(has&&page>0); next.setEnabled(has&&page+1<pageCount);
         jpeg.setEnabled(has);png.setEnabled(has);pdf.setEnabled(has);recognize.setEnabled(has);clear.setEnabled(has);
         boolean textReady=has && ocrText.length()>0;copy.setEnabled(textReady);txt.setEnabled(textReady);ocrText.setEnabled(!busy);
     }
@@ -190,8 +196,7 @@ public class MainActivity extends Activity {
     }
     private void startScan() {
         if(busy)return;
-        if(pageCount>0) {new AlertDialog.Builder(this).setTitle("Start a new scan?").setMessage("A successful new scan replaces the current document. Export it first if you want to keep it.").setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,w)->launchScanner()).show();}
-        else launchScanner();
+        if(saveEditedText())launchScanner();
     }
     private void launchScanner() {
         setBusy(true,"Opening scanner…");
@@ -220,7 +225,7 @@ public class MainActivity extends Activity {
         }
     }
     private void storeScan(List<Uri> images,Uri pdfUri) {
-        setBusy(true,"Saving scanned pages…"); File old=session;
+        setBusy(true,"Saving scanned pages…");
         worker.execute(()->{
             File dir=new File(getFilesDir(),"scan-"+UUID.randomUUID());
             try {
@@ -228,8 +233,8 @@ public class MainActivity extends Activity {
                 for(int i=0;i<images.size();i++)copyUri(images.get(i),pageFile(dir,i));
                 copyUri(pdfUri,new File(dir,"document.pdf"));
                 if(!prefs.edit().putString("session",dir.getName()).putInt("pages",images.size()).commit())throw new IOException("Cannot save scan index");
-                if(old!=null)deleteTree(old);
-                runOnUiThread(()->{session=dir;pageCount=images.size();page=0;ocrText.setText("");showPage();setBusy(false,"Scan ready · "+pageCount+" page(s)");});
+                // Existing scans remain in the gallery.
+                runOnUiThread(()->{session=dir;pageCount=images.size();page=0;setDocumentText("");showPage();setBusy(false,"Scan ready · "+pageCount+" page(s)");});
             } catch(Exception e){deleteTree(dir);runOnUiThread(()->fail("Cannot save scan",e));}
         });
     }
@@ -242,18 +247,31 @@ public class MainActivity extends Activity {
     }
     private void requestSave(String kind) {
         if(busy||session==null)return;
+        if(!saveEditedText())return;
         pendingKind=kind;pendingPage=page;pendingSession=session.getName();pendingText="txt".equals(kind)?ocrText.getText().toString():null;
         String mime, ext; switch(kind){case "jpeg":mime="image/jpeg";ext="jpg";break;case "png":mime="image/png";ext="png";break;case "pdf":mime="application/pdf";ext="pdf";break;default:mime="text/plain";ext="txt";}
-        String stamp=new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date());
+        String stamp=titleFor(session).replaceAll("[^\\p{L}\\p{N} ._-]", "_").trim();if(stamp.isEmpty())stamp="PaperScan";
         String suffix=(kind.equals("jpeg")||kind.equals("png"))?String.format(Locale.US,"-p%02d",page+1):"";
-        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType(mime);intent.putExtra(Intent.EXTRA_TITLE,"PaperScan-"+stamp+suffix+"."+ext);
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType(mime);intent.putExtra(Intent.EXTRA_TITLE,stamp+suffix+"."+ext);
         setBusy(true,"Choose where to save…");
         try{startActivityForResult(intent,SAVE);}catch(Exception e){pendingKind=null;pendingSession=null;pendingText=null;fail("Cannot open file picker",e);}
     }
     private void writeExport(Uri target,String kind,File dir,int index,String text) {
         setBusy(true,"Exporting "+kind.toUpperCase(Locale.US)+"…");
         worker.execute(()->{
-            try(OutputStream out=getContentResolver().openOutputStream(target,"w")){
+            try {
+                if("pdf".equals(kind)){
+                    File ready=new File(dir,"searchable-v1.pdf");
+                    if(!ready.isFile()||ready.length()==0){
+                        File temp=new File(dir,"searchable-v1.tmp");
+                        try{
+                            SearchablePdf.generate(getApplicationContext(),dir,validPageCount(dir),temp,
+                                message->runOnUiThread(()->status.setText(message)));
+                            if(!temp.renameTo(ready))throw new IOException("Cannot save searchable PDF");
+                        }finally{temp.delete();}
+                    }
+                }
+                try(OutputStream out=getContentResolver().openOutputStream(target,"w")){
                 if(out==null)throw new IOException("Cannot open destination");
                 switch(kind){
                     case "png":
@@ -263,11 +281,12 @@ public class MainActivity extends Activity {
                         break;
                     case "txt":out.write((text==null?"":text).getBytes(StandardCharsets.UTF_8));break;
                     case "jpeg":case "pdf":
-                        File file=kind.equals("pdf")?new File(dir,"document.pdf"):pageFile(dir,index);
+                        File file=kind.equals("pdf")?new File(dir,"searchable-v1.pdf"):pageFile(dir,index);
                         try(InputStream in=new FileInputStream(file)){transfer(in,out);}break;
                     default:throw new IOException("Unknown export format");
                 }
                 out.flush();
+                }
             }catch(Exception|OutOfMemoryError e){runOnUiThread(()->fail("Export failed (destination may be incomplete)",e));return;}
             runOnUiThread(()->{setBusy(false,"Export saved");toast("File saved successfully");});
         });
@@ -299,19 +318,125 @@ public class MainActivity extends Activity {
                 }
                 String value=foundText?combined.toString():"";
                 try(OutputStream out=new FileOutputStream(new File(dir,"ocr.txt"))){out.write(value.getBytes(StandardCharsets.UTF_8));}
-                runOnUiThread(()->{ocrText.setText(value);setBusy(false,value.trim().isEmpty()?"No text recognized":"OCR complete · review for accuracy");});
+                runOnUiThread(()->{setDocumentText(value);setBusy(false,value.trim().isEmpty()?"No text recognized":"OCR complete · review for accuracy");});
             }catch(Exception|OutOfMemoryError e){runOnUiThread(()->fail("OCR failed",e));}
             finally{if(recognizer!=null)recognizer.close();}
         });
     }
     private void loadSavedText() {
-        File file=new File(session,"ocr.txt");if(!file.isFile())return;
-        try(InputStream in=new FileInputStream(file);ByteArrayOutputStream out=new ByteArrayOutputStream()){transfer(in,out);ocrText.setText(new String(out.toByteArray(),StandardCharsets.UTF_8));}catch(IOException ignored){}
+        File file=new File(session,"ocr.txt");if(!file.isFile())file=new File(session,"pdf-ocr.txt");if(!file.isFile())return;
+        try(InputStream in=new FileInputStream(file);ByteArrayOutputStream out=new ByteArrayOutputStream()){transfer(in,out);setDocumentText(new String(out.toByteArray(),StandardCharsets.UTF_8));}catch(IOException ignored){}
     }
-    private void confirmClear(){new AlertDialog.Builder(this).setTitle("Clear scan?").setMessage("This removes the local working copy and OCR text. Previously exported files are not affected.").setNegativeButton("Cancel",null).setPositiveButton("Clear",(d,w)->{
+    private void confirmClear(){new AlertDialog.Builder(this).setTitle("Delete document?").setMessage("This permanently removes this document from the gallery. Previously exported files are not affected.").setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{
         File old=session;if(!prefs.edit().remove("session").remove("pages").commit()){toast("Cannot clear scan index");return;}
-        session=null;pageCount=0;page=0;ocrText.setText("");showPage();setBusy(false,"Current scan cleared");if(old!=null)worker.execute(()->deleteTree(old));
+        session=null;pageCount=0;page=0;setDocumentText("");showPage();setBusy(true,"Deleting document…");worker.execute(()->{if(old!=null)deleteTree(old);runOnUiThread(()->setBusy(false,old!=null&&old.exists()?"Could not fully delete document":"Document deleted"));});
     }).show();}
+    private void setDocumentText(String value){loadingText=true;ocrText.setText(value);loadingText=false;textDirty=false;}
+    private boolean saveEditedText(){
+        if(session==null||!textDirty)return true;
+        try{writeTextAtomic(new File(session,"ocr.txt"),ocrText.getText().toString());textDirty=false;return true;}
+        catch(IOException e){toast("Cannot save text: "+e.getMessage());return false;}
+    }
+    private static void writeTextAtomic(File file,String value)throws IOException{
+        File temp=new File(file.getParentFile(),file.getName()+".tmp");
+        try{try(FileOutputStream out=new FileOutputStream(temp)){out.write(value.getBytes(StandardCharsets.UTF_8));}
+            if(!temp.renameTo(file))throw new IOException("Cannot save "+file.getName());
+        }finally{temp.delete();}
+    }
+    private static String readText(File f){
+        if(!f.isFile())return "";
+        try(InputStream in=new FileInputStream(f);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            transfer(in,out);return new String(out.toByteArray(),StandardCharsets.UTF_8);
+        }catch(IOException e){return "";}
+    }
+    private int validPageCount(File dir){
+        File pdfFile=new File(dir,"document.pdf");
+        if(!dir.isDirectory()||!pdfFile.isFile()||pdfFile.length()==0)return 0;
+        int n=0;while(n<20&&pageFile(dir,n).isFile()&&pageFile(dir,n).length()>0)n++;return n;
+    }
+    private String titleFor(File dir){
+        String name=readText(new File(dir,"title.txt")).trim();
+        return name.isEmpty()?"Scan "+new SimpleDateFormat("yyyy-MM-dd HH-mm-ss",Locale.US).format(new Date(new File(dir,"document.pdf").lastModified())):name;
+    }
+    private static class GalleryEntry{File dir;String title,details,searchable;}
+    private void openGallery(){
+        if(busy||!saveEditedText())return;
+        setBusy(true,"Loading gallery…");
+        worker.execute(()->{
+            List<GalleryEntry> docs=new ArrayList<>();
+            File[] dirs=getFilesDir().listFiles((f,name)->name.startsWith("scan-"));
+            if(dirs!=null)for(File dir:dirs){
+                int n=validPageCount(dir);if(n==0)continue;
+                GalleryEntry e=new GalleryEntry();e.dir=dir;e.title=titleFor(dir);
+                e.details=n+" page"+(n==1?"":"s")+" · "+new SimpleDateFormat("dd MMM yyyy, HH:mm",Locale.getDefault()).format(new Date(new File(dir,"document.pdf").lastModified()));
+                e.searchable=(e.title+" "+readText(new File(dir,"ocr.txt"))+" "+readText(new File(dir,"pdf-ocr.txt"))).toLowerCase(Locale.ROOT);docs.add(e);
+            }
+            docs.sort((a,b)->Long.compare(new File(b.dir,"document.pdf").lastModified(),new File(a.dir,"document.pdf").lastModified()));
+            runOnUiThread(()->{setBusy(false,docs.size()+" saved document(s)");if(!isFinishing()&&!isDestroyed())showGallery(docs);});
+        });
+    }
+    private void showGallery(List<GalleryEntry> docs){
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Search titles or OCR text");panel.addView(search);
+        TextView hint=text(docs.isEmpty()?"No documents yet.":"Tap to open. Long press to rename or delete.",12,MUTED,false);panel.addView(hint);
+        ListView list=new ListView(this);panel.addView(list,new LinearLayout.LayoutParams(-1,dp(350)));
+        List<GalleryEntry> visible=new ArrayList<>(docs);
+        BaseAdapter adapter=new BaseAdapter(){
+            public int getCount(){return visible.size();}
+            public Object getItem(int position){return visible.get(position);}
+            public long getItemId(int position){return position;}
+            public View getView(int position,View convertView,android.view.ViewGroup parent){
+                GalleryEntry entry=visible.get(position);
+                LinearLayout r=new LinearLayout(MainActivity.this);r.setGravity(Gravity.CENTER_VERTICAL);r.setPadding(dp(4),dp(8),dp(4),dp(8));
+                ImageView image=new ImageView(MainActivity.this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setImageBitmap(decodeSampled(pageFile(entry.dir,0),100));image.setContentDescription("First page thumbnail");
+                r.addView(image,new LinearLayout.LayoutParams(dp(60),dp(78)));
+                LinearLayout labels=new LinearLayout(MainActivity.this);labels.setOrientation(LinearLayout.VERTICAL);labels.setPadding(dp(12),0,0,0);
+                TextView label=text(entry.title,16,INK,true);label.setMaxLines(2);labels.addView(label);labels.addView(text(entry.details,12,MUTED,false));r.addView(labels,new LinearLayout.LayoutParams(0,-2,1));return r;
+            }
+        };
+        list.setAdapter(adapter);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Document gallery ("+docs.size()+")").setView(panel).setNegativeButton("Close",null).create();
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){
+                String query=s.toString().trim().toLowerCase(Locale.ROOT);visible.clear();
+                for(GalleryEntry e:docs)if(e.searchable.contains(query))visible.add(e);
+                adapter.notifyDataSetChanged();hint.setText(visible.isEmpty()?"No matching documents":"Tap to open. Long press to rename or delete.");
+            }
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        list.setOnItemClickListener((p,v,pos,id)->{if(selectDocument(visible.get(pos).dir))dialog.dismiss();});
+        list.setOnItemLongClickListener((p,v,pos,id)->{
+            File dir=visible.get(pos).dir;dialog.dismiss();
+            new AlertDialog.Builder(this).setTitle(titleFor(dir)).setItems(new String[]{"Rename","Delete"},(d,which)->{
+                if(which==0)renameDocument(dir,this::openGallery);else deleteGalleryDocument(dir);
+            }).setNegativeButton("Cancel",null).show();return true;
+        });
+        dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+    }
+    private boolean selectDocument(File dir){
+        if(!saveEditedText())return false;int n=validPageCount(dir);
+        if(n==0){toast("Document missing or incomplete");return false;}
+        if(!prefs.edit().putString("session",dir.getName()).putInt("pages",n).commit()){toast("Cannot open document");return false;}
+        session=dir;pageCount=n;page=0;setDocumentText("");loadSavedText();showPage();setBusy(false,"Opened "+titleFor(dir));return true;
+    }
+    private void renameDocument(File dir,Runnable after){
+        EditText field=new EditText(this);field.setSingleLine(true);field.setText(titleFor(dir));field.setSelectAllOnFocus(true);
+        field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(100)});
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Rename document").setView(field).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
+        dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=field.getText().toString().trim();if(value.isEmpty()){field.setError("Enter a title");return;}
+            try{writeTextAtomic(new File(dir,"title.txt"),value);if(dir.equals(session))documentTitle.setText(value);dialog.dismiss();if(after!=null)after.run();}
+            catch(IOException e){toast("Rename failed: "+e.getMessage());}
+        });
+    }
+    private void deleteGalleryDocument(File dir){
+        if(dir.equals(session)){confirmClear();return;}
+        new AlertDialog.Builder(this).setTitle("Delete "+titleFor(dir)+"?").setMessage("The saved scan will be permanently removed. Exported files are unaffected.").setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{
+            setBusy(true,"Deleting document…");worker.execute(()->{deleteTree(dir);runOnUiThread(()->{setBusy(false,dir.exists()?"Could not fully delete document":"Document deleted");openGallery();});});
+        }).show();
+    }
+    @Override protected void onPause(){if(!busy)saveEditedText();super.onPause();}
     private static void deleteTree(File f){File[] children=f.listFiles();if(children!=null)for(File child:children)deleteTree(child);f.delete();}
     @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putInt("page",page);out.putString("pendingKind",pendingKind);out.putInt("pendingPage",pendingPage);out.putString("pendingSession",pendingSession);out.putString("pendingText",pendingText);}
     @Override protected void onDestroy(){worker.shutdown();super.onDestroy();}
