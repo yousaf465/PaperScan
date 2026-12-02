@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, master]
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,3 +30,21 @@ jobs:
         with:
           name: PaperScan-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish downloadable APK
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n "s/^[[:space:]]*versionName '\([^']*\)'.*/\1/p" app/build.gradle | head -n1)
+          test -n "$VERSION"
+          TAG="v${VERSION}-build.${GITHUB_RUN_NUMBER}"
+          APK="PaperScan-${VERSION}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$APK"
+          sha256sum "$APK" > "$APK.sha256"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$APK.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "$APK" "$APK.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PaperScan v${VERSION} (build ${GITHUB_RUN_NUMBER})" --notes "Installable debug-signed Android APK. Export existing scans before uninstalling an older version if signing keys differ." --latest
+          fi
