@@ -371,7 +371,7 @@ public class MainActivity extends Activity {
                 e.details=n+" page"+(n==1?"":"s")+" · "+new SimpleDateFormat("dd MMM yyyy, HH:mm",Locale.getDefault()).format(new Date(new File(dir,"document.pdf").lastModified()));
                 e.searchable=(e.title+" "+readText(new File(dir,"ocr.txt"))+" "+readText(new File(dir,"pdf-ocr.txt"))).toLowerCase(Locale.ROOT);docs.add(e);
             }
-            docs.sort((a,b)->Long.compare(new File(b.dir,"document.pdf").lastModified(),new File(a.dir,"document.pdf").lastModified()));
+            Collections.sort(docs,(a,b)->Long.compare(new File(b.dir,"document.pdf").lastModified(),new File(a.dir,"document.pdf").lastModified()));
             runOnUiThread(()->{setBusy(false,docs.size()+" saved document(s)");if(!isFinishing()&&!isDestroyed())showGallery(docs);});
         });
     }
