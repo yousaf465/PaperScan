@@ -1,6 +1,7 @@
 package com.paperscan.android;
 
 import android.app.Activity;
+import androidx.core.content.FileProvider;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -52,7 +53,7 @@ public class MainActivity extends Activity {
     private TextView status, pageLabel, empty, subtitle;
     private ImageView preview;
     private EditText ocrText;
-    private Button scanButton, prev, next, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename;
+    private Button scanButton, prev, next, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename, share;
     private TextView documentTitle;
     private boolean textDirty, loadingText;
     private ProgressBar progress;
@@ -139,6 +140,7 @@ public class MainActivity extends Activity {
         add(text("Images: current page. Searchable PDF: all pages with automatic English OCR.", 13, MUTED, false), 4);
         jpeg = button("JPEG", false, v -> requestSave("jpeg")); png = button("PNG", false, v -> requestSave("png"));
         pdf = button("PDF + OCR", false, v -> requestSave("pdf")); add(row(jpeg,png,pdf), 8);
+        share=button("Share scanned files",true,v->chooseShare());add(share,8);
         add(text("English text recognition", 19, INK, true), 20);
         recognize = button("Recognize text · all pages", true, v -> runOcr()); add(recognize, 8);
         ocrText = new EditText(this); ocrText.setTextSize(15); ocrText.setTextColor(INK); ocrText.setHint("Recognized text appears here. You can edit it before exporting.");
@@ -185,7 +187,7 @@ public class MainActivity extends Activity {
         if(scanButton==null||clear==null)return;
         boolean has=pageCount>0 && !busy;
         scanButton.setEnabled(!busy);gallery.setEnabled(!busy);rename.setEnabled(has); prev.setEnabled(has&&page>0); next.setEnabled(has&&page+1<pageCount);
-        jpeg.setEnabled(has);png.setEnabled(has);pdf.setEnabled(has);recognize.setEnabled(has);clear.setEnabled(has);
+        jpeg.setEnabled(has);share.setEnabled(has);png.setEnabled(has);pdf.setEnabled(has);recognize.setEnabled(has);clear.setEnabled(has);
         boolean textReady=has && ocrText.length()>0;copy.setEnabled(textReady);txt.setEnabled(textReady);ocrText.setEnabled(!busy);
     }
     private void setBusy(boolean state,String msg) {busy=state;status.setText(msg);progress.setVisibility(state?View.VISIBLE:View.GONE);refreshControls();}
@@ -260,17 +262,7 @@ public class MainActivity extends Activity {
         setBusy(true,"Exporting "+kind.toUpperCase(Locale.US)+"…");
         worker.execute(()->{
             try {
-                if("pdf".equals(kind)){
-                    File ready=new File(dir,"searchable-v1.pdf");
-                    if(!ready.isFile()||ready.length()==0){
-                        File temp=new File(dir,"searchable-v1.tmp");
-                        try{
-                            SearchablePdf.generate(getApplicationContext(),dir,validPageCount(dir),temp,
-                                message->runOnUiThread(()->status.setText(message)));
-                            if(!temp.renameTo(ready))throw new IOException("Cannot save searchable PDF");
-                        }finally{temp.delete();}
-                    }
-                }
+                if("pdf".equals(kind)) ensureSearchablePdf(dir);
                 try(OutputStream out=getContentResolver().openOutputStream(target,"w")){
                 if(out==null)throw new IOException("Cannot open destination");
                 switch(kind){
@@ -290,6 +282,101 @@ public class MainActivity extends Activity {
             }catch(Exception|OutOfMemoryError e){runOnUiThread(()->fail("Export failed (destination may be incomplete)",e));return;}
             runOnUiThread(()->{setBusy(false,"Export saved");toast("File saved successfully");});
         });
+    }
+    private File ensureSearchablePdf(File dir)throws Exception {
+        File ready=new File(dir,"searchable-v1.pdf");
+        if(!ready.isFile()||ready.length()==0){
+            File temp=new File(dir,"searchable-v1.tmp");
+            try{
+                SearchablePdf.generate(getApplicationContext(),dir,validPageCount(dir),temp,
+                    message->runOnUiThread(()->status.setText(message)));
+                if(!temp.renameTo(ready))throw new IOException("Cannot save searchable PDF");
+            }finally{temp.delete();}
+        }
+        return ready;
+    }
+    private void chooseShare(){
+        if(busy||session==null||!saveEditedText())return;
+        ArrayList<String> options=new ArrayList<>(Arrays.asList("Searchable PDF · all pages","JPEG · current page","PNG · current page"));
+        if(pageCount>1){options.add("JPEG · all pages");options.add("PNG · all pages");}
+        options.add("Recognized text · TXT");
+        new AlertDialog.Builder(this).setTitle("Share "+titleFor(session))
+            .setItems(options.toArray(new String[0]),(d,index)->{
+                String choice=options.get(index);
+                if(choice.startsWith("Searchable"))prepareShare("pdf",true);
+                else if(choice.startsWith("JPEG"))prepareShare("jpeg",choice.contains("all pages"));
+                else if(choice.startsWith("PNG"))prepareShare("png",choice.contains("all pages"));
+                else prepareShare("txt",true);
+            }).setNegativeButton("Cancel",null).show();
+    }
+    private void prepareShare(String kind,boolean all){
+        if(busy||session==null||!saveEditedText())return;
+        File dir=session;int index=page,count=pageCount;
+        String title=titleFor(dir);
+        String base=title.replaceAll("[^\\p{L}\\p{N} ._-]","_").trim();
+        if(base.isEmpty()||base.equals(".")||base.equals(".."))base="PaperScan";
+        final String filename=base;
+        String edited=ocrText.getText().toString();
+        setBusy(true,"Preparing files to share…");
+        worker.execute(()->{
+            File root=new File(getCacheDir(),"shared-scans");
+            File batch=new File(root,UUID.randomUUID().toString());
+            try{
+                if(!root.isDirectory()&&!root.mkdirs())throw new IOException("Cannot create sharing cache");
+                File[] old=root.listFiles();long cutoff=System.currentTimeMillis()-7L*24*60*60*1000;
+                if(old!=null)for(File f:old)if(f.lastModified()<cutoff)deleteTree(f);
+                if(!batch.mkdir())throw new IOException("Cannot create shared files");
+                ArrayList<File> files=new ArrayList<>();
+                String mime;
+                if("pdf".equals(kind)){
+                    mime="application/pdf";File dest=new File(batch,filename+".pdf");
+                    copyFile(ensureSearchablePdf(dir),dest);files.add(dest);
+                }else if("txt".equals(kind)){
+                    mime="text/plain";String value=edited;
+                    if(value.trim().isEmpty()){
+                        ensureSearchablePdf(dir);value=readText(new File(dir,"pdf-ocr.txt"));
+                    }
+                    if(value.trim().isEmpty())throw new IOException("No text recognized");
+                    File dest=new File(batch,filename+".txt");
+                    try(FileOutputStream out=new FileOutputStream(dest)){out.write(value.getBytes(StandardCharsets.UTF_8));}
+                    files.add(dest);
+                }else{
+                    boolean isPng="png".equals(kind);mime=isPng?"image/png":"image/jpeg";
+                    int from=all?0:index,to=all?count:index+1;
+                    for(int i=from;i<to;i++){
+                        final int number=i+1;runOnUiThread(()->status.setText("Preparing page "+number+" of "+count+"…"));
+                        File dest=new File(batch,filename+String.format(Locale.US,"-p%02d",i+1)+(isPng?".png":".jpg"));
+                        if(isPng){
+                            Bitmap bmp=BitmapFactory.decodeFile(pageFile(dir,i).getAbsolutePath());
+                            if(bmp==null)throw new IOException("Cannot decode page "+number);
+                            try(FileOutputStream out=new FileOutputStream(dest)){
+                                if(!bmp.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("PNG encoding failed");
+                            }finally{bmp.recycle();}
+                        }else copyFile(pageFile(dir,i),dest);
+                        files.add(dest);
+                    }
+                }
+                ArrayList<Uri> uris=new ArrayList<>();
+                for(File f:files)uris.add(FileProvider.getUriForFile(this,getPackageName()+".files",f));
+                runOnUiThread(()->{
+                    if(isFinishing()||isDestroyed())return;
+                    setBusy(false,"Ready to share "+uris.size()+" file(s)");
+                    try{
+                        Intent send=new Intent(uris.size()==1?Intent.ACTION_SEND:Intent.ACTION_SEND_MULTIPLE);
+                        send.setType(mime);send.putExtra(Intent.EXTRA_SUBJECT,title);
+                        if(uris.size()==1)send.putExtra(Intent.EXTRA_STREAM,uris.get(0));
+                        else send.putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris);
+                        ClipData clip=ClipData.newUri(getContentResolver(),title,uris.get(0));
+                        for(int i=1;i<uris.size();i++)clip.addItem(new ClipData.Item(uris.get(i)));
+                        send.setClipData(clip);send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(send,"Share scanned files"));
+                    }catch(Exception e){fail("Cannot open sharing menu",e);}
+                });
+            }catch(Exception|OutOfMemoryError e){deleteTree(batch);runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())fail("Sharing failed",e);});}
+        });
+    }
+    private static void copyFile(File source,File dest)throws IOException{
+        try(InputStream in=new FileInputStream(source);OutputStream out=new FileOutputStream(dest)){transfer(in,out);}
     }
     private void runOcr() {
         if(busy||session==null)return;
@@ -378,7 +465,7 @@ public class MainActivity extends Activity {
     private void showGallery(List<GalleryEntry> docs){
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
         EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Search titles or OCR text");panel.addView(search);
-        TextView hint=text(docs.isEmpty()?"No documents yet.":"Tap to open. Long press to rename or delete.",12,MUTED,false);panel.addView(hint);
+        TextView hint=text(docs.isEmpty()?"No documents yet.":"Tap to open. Long press to share, rename or delete.",12,MUTED,false);panel.addView(hint);
         ListView list=new ListView(this);panel.addView(list,new LinearLayout.LayoutParams(-1,dp(350)));
         List<GalleryEntry> visible=new ArrayList<>(docs);
         BaseAdapter adapter=new BaseAdapter(){
@@ -401,15 +488,16 @@ public class MainActivity extends Activity {
             public void onTextChanged(CharSequence s,int start,int before,int count){
                 String query=s.toString().trim().toLowerCase(Locale.ROOT);visible.clear();
                 for(GalleryEntry e:docs)if(e.searchable.contains(query))visible.add(e);
-                adapter.notifyDataSetChanged();hint.setText(visible.isEmpty()?"No matching documents":"Tap to open. Long press to rename or delete.");
+                adapter.notifyDataSetChanged();hint.setText(visible.isEmpty()?"No matching documents":"Tap to open. Long press to share, rename or delete.");
             }
             public void afterTextChanged(android.text.Editable e){}
         });
         list.setOnItemClickListener((p,v,pos,id)->{if(selectDocument(visible.get(pos).dir))dialog.dismiss();});
         list.setOnItemLongClickListener((p,v,pos,id)->{
             File dir=visible.get(pos).dir;dialog.dismiss();
-            new AlertDialog.Builder(this).setTitle(titleFor(dir)).setItems(new String[]{"Rename","Delete"},(d,which)->{
-                if(which==0)renameDocument(dir,this::openGallery);else deleteGalleryDocument(dir);
+            new AlertDialog.Builder(this).setTitle(titleFor(dir)).setItems(new String[]{"Share","Rename","Delete"},(d,which)->{
+                if(which==0){if(selectDocument(dir))chooseShare();}
+                else if(which==1)renameDocument(dir,this::openGallery);else deleteGalleryDocument(dir);
             }).setNegativeButton("Cancel",null).show();return true;
         });
         dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
