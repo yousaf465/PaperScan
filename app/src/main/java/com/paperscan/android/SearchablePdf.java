@@ -25,13 +25,15 @@ import java.util.Locale;
 final class SearchablePdf {
     interface Progress { void update(String message); }
     private SearchablePdf(){}
-    static void generate(Context context,File dir,int count,File target,Progress progress)throws Exception {
+    static void generate(Context context,File dir,int count,File target,String lang,Progress progress)throws Exception {
         if(count<1||count>20)throw new IOException("Invalid page count");
         PDFBoxResourceLoader.init(context.getApplicationContext());
-        TextRecognizer recognizer=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+        OcrEngine recognizer=new OcrEngine(context,lang);
         StringBuilder recognized=new StringBuilder();
         File textTemp=new File(dir,"pdf-ocr.tmp");
         try(PDDocument doc=new PDDocument()){
+            com.tom_roush.pdfbox.pdmodel.font.PDFont font;
+            try(InputStream in=context.getAssets().open("ocr/DejaVuSans.ttf")){font=com.tom_roush.pdfbox.pdmodel.font.PDType0Font.load(doc,in); }
             for(int i=0;i<count;i++){
                 progress.update("Creating searchable PDF · page "+(i+1)+" of "+count);
                 File jpg=new File(dir,String.format(Locale.US,"page-%03d.jpg",i+1));
@@ -43,20 +45,20 @@ final class SearchablePdf {
                 Bitmap bitmap=decode(jpg);
                 if(bitmap==null)throw new IOException("Cannot decode page "+(i+1));
                 try{
-                    Text result=Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap,0)));
-                    if(i>0)recognized.append("\n\n");recognized.append(result.getText());
+                    OcrEngine.Result result=recognizer.read(bitmap);
+                    if(i>0)recognized.append("\n\n");recognized.append(result.text);
                     float sx=width/bitmap.getWidth(),sy=height/bitmap.getHeight();
                     try(PDPageContentStream cs=new PDPageContentStream(doc,page)){
                         cs.drawImage(image,0,0,width,height);
                         cs.beginText();cs.setRenderingMode(RenderingMode.NEITHER);
-                        for(Text.TextBlock block:result.getTextBlocks())for(Text.Line line:block.getLines()){
-                            Rect box=line.getBoundingBox();
-                            String value=encodable(line.getText());if(box==null||box.width()<=0||box.height()<=0||value.trim().isEmpty())continue;
+                        for(OcrEngine.Line line:result.lines){
+                            Rect box=line.box;
+                            String value=encodable(line.text,font);if(box==null||box.width()<=0||box.height()<=0||value.trim().isEmpty())continue;
                             float fontSize=Math.max(1f,box.height()*sy*0.80f);
-                            float natural=PDType1Font.HELVETICA.getStringWidth(value)*fontSize/1000f;
+                            float natural=font.getStringWidth(value)*fontSize/1000f;
                             if(natural<=0)continue;
                             float xScale=box.width()*sx/natural;
-                            cs.setFont(PDType1Font.HELVETICA,fontSize);
+                            cs.setFont(font,fontSize);
                             cs.setTextMatrix(new Matrix(xScale,0,0,1,box.left*sx,height-box.bottom*sy+fontSize*0.18f));
                             cs.showText(value);
                         }
@@ -65,7 +67,7 @@ final class SearchablePdf {
                 }finally{bitmap.recycle();}
             }
             doc.getDocumentInformation().setTitle("PaperScan");
-            doc.getDocumentInformation().setCreator("PaperScan English OCR");
+            doc.getDocumentInformation().setCreator("PaperScan OCR");
             doc.save(target);
             try(FileOutputStream out=new FileOutputStream(textTemp)){out.write(recognized.toString().getBytes(StandardCharsets.UTF_8));}
             if(!textTemp.renameTo(new File(dir,"pdf-ocr.txt")))throw new IOException("Cannot save OCR index");
@@ -76,13 +78,13 @@ final class SearchablePdf {
         int sample=1;while(Math.max(o.outWidth,o.outHeight)/sample>3200)sample*=2;
         o.inJustDecodeBounds=false;o.inSampleSize=sample;return BitmapFactory.decodeFile(file.getAbsolutePath(),o);
     }
-    private static String encodable(String value)throws IOException{
+    private static String encodable(String value,com.tom_roush.pdfbox.pdmodel.font.PDFont font)throws IOException{
         StringBuilder b=new StringBuilder();
         for(int offset=0;offset<value.length();){
             int cp=value.codePointAt(offset);offset+=Character.charCount(cp);
             if(Character.isISOControl(cp)){b.append(' ');continue;}
             String c=new String(Character.toChars(cp));
-            try{PDType1Font.HELVETICA.getStringWidth(c);b.append(c);}
+            try{font.getStringWidth(c);b.append(c);}
             catch(IllegalArgumentException unsupported){b.append(' ');}
         }
         return b.toString();

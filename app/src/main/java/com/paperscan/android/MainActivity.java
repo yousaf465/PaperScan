@@ -46,6 +46,8 @@ public class MainActivity extends Activity {
     private File session;
     private int pageCount, page;
     private boolean busy;
+    private Spinner languagePicker;
+    private volatile String ocrLanguage="eng";
     private String pendingKind, pendingText;
     private int pendingPage;
     private String pendingSession;
@@ -121,7 +123,7 @@ public class MainActivity extends Activity {
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 30) root.requestApplyInsets();
         TextView heading=text("Document scanner",33,INK,false);heading.setTypeface(Typeface.SERIF);add(heading,0);
-        subtitle = text("Auto crop  ·  Multi-page  ·  English OCR", 14, MUTED, false); add(subtitle, 4);
+        subtitle = text("Auto crop  ·  Multi-page  ·  English / Urdu OCR", 14, MUTED, false); add(subtitle, 4);
         scanButton = button("+  Scan document", true, v -> startScan());
         gallery=button("Gallery",false,v->openGallery());
         documentTitle=text("No document selected",17,INK,true);add(documentTitle,12);
@@ -144,7 +146,17 @@ public class MainActivity extends Activity {
         jpeg = button("JPEG", false, v -> requestSave("jpeg")); png = button("PNG", false, v -> requestSave("png"));
         pdf = button("PDF + OCR", false, v -> requestSave("pdf")); add(row(jpeg,png,pdf), 8);
         share=button("Share scanned files",true,v->chooseShare());add(share,8);
-        add(text("English text recognition", 19, INK, true), 20);
+        add(text("Text recognition", 19, INK, true), 20);
+        languagePicker=new Spinner(this);
+        ArrayAdapter<String> languages=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"English","Urdu (اردو)","English + Urdu"});
+        languagePicker.setAdapter(languages);add(languagePicker,8);
+        String[] codes={"eng","urd","eng+urd"};
+        ocrLanguage=prefs.getString("ocrLanguage","eng");
+        languagePicker.setSelection(ocrLanguage.equals("urd")?1:ocrLanguage.equals("eng+urd")?2:0);
+        languagePicker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){ocrLanguage=codes[pos];prefs.edit().putString("ocrLanguage",ocrLanguage).apply();}
+            public void onNothingSelected(AdapterView<?> parent){}
+        });
         recognize = button("Recognize text · all pages", true, v -> runOcr()); add(recognize, 8);
         ocrText = new EditText(this); ocrText.setTextSize(15); ocrText.setTextColor(INK); ocrText.setHint("Recognized text appears here. You can edit it before exporting.");
         ocrText.setGravity(Gravity.TOP | Gravity.START); ocrText.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
@@ -198,7 +210,7 @@ public class MainActivity extends Activity {
         boolean has=pageCount>0 && !busy;
         scanButton.setEnabled(!busy);gallery.setEnabled(!busy);rename.setEnabled(has); prev.setEnabled(has&&page>0); next.setEnabled(has&&page+1<pageCount);
         jpeg.setEnabled(has);share.setEnabled(has);png.setEnabled(has);pdf.setEnabled(has);recognize.setEnabled(has);clear.setEnabled(has);
-        boolean textReady=has && ocrText.length()>0;copy.setEnabled(textReady);txt.setEnabled(textReady);ocrText.setEnabled(!busy);
+        boolean textReady=has && ocrText.length()>0;copy.setEnabled(textReady);txt.setEnabled(textReady);ocrText.setEnabled(!busy);languagePicker.setEnabled(!busy);
     }
     private void setBusy(boolean state,String msg) {busy=state;status.setText(msg);progress.setVisibility(state?View.VISIBLE:View.GONE);refreshControls();}
     private void toast(String msg) { Toast.makeText(this,msg,Toast.LENGTH_LONG).show(); }
@@ -272,7 +284,7 @@ public class MainActivity extends Activity {
         setBusy(true,"Exporting "+kind.toUpperCase(Locale.US)+"…");
         worker.execute(()->{
             try {
-                if("pdf".equals(kind)) ensureSearchablePdf(dir);
+                File preparedPdf="pdf".equals(kind)?ensureSearchablePdf(dir):null;
                 try(OutputStream out=getContentResolver().openOutputStream(target,"w")){
                 if(out==null)throw new IOException("Cannot open destination");
                 switch(kind){
@@ -283,7 +295,7 @@ public class MainActivity extends Activity {
                         break;
                     case "txt":out.write((text==null?"":text).getBytes(StandardCharsets.UTF_8));break;
                     case "jpeg":case "pdf":
-                        File file=kind.equals("pdf")?new File(dir,"searchable-v1.pdf"):pageFile(dir,index);
+                        File file=kind.equals("pdf")?preparedPdf:pageFile(dir,index);
                         try(InputStream in=new FileInputStream(file)){transfer(in,out);}break;
                     default:throw new IOException("Unknown export format");
                 }
@@ -294,11 +306,12 @@ public class MainActivity extends Activity {
         });
     }
     private File ensureSearchablePdf(File dir)throws Exception {
-        File ready=new File(dir,"searchable-v1.pdf");
+        String lang=ocrLanguage;
+        File ready=new File(dir,"searchable-v2-"+lang+".pdf");
         if(!ready.isFile()||ready.length()==0){
-            File temp=new File(dir,"searchable-v1.tmp");
+            File temp=new File(dir,"searchable-v2-"+lang+".tmp");
             try{
-                SearchablePdf.generate(getApplicationContext(),dir,validPageCount(dir),temp,
+                SearchablePdf.generate(getApplicationContext(),dir,validPageCount(dir),temp,lang,
                     message->runOnUiThread(()->status.setText(message)));
                 if(!temp.renameTo(ready))throw new IOException("Cannot save searchable PDF");
             }finally{temp.delete();}
@@ -394,11 +407,11 @@ public class MainActivity extends Activity {
         else performOcr();
     }
     private void performOcr() {
-        File dir=session;int count=pageCount;setBusy(true,"Recognizing English text…");
+        File dir=session;int count=pageCount;String lang=ocrLanguage;setBusy(true,"Recognizing text…");
         worker.execute(()->{
-            TextRecognizer recognizer=null;
+            OcrEngine recognizer=null;
             try{
-                recognizer=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+                recognizer=new OcrEngine(getApplicationContext(),lang);
                 StringBuilder combined=new StringBuilder();
                 boolean foundText=false;
                 for(int i=0;i<count;i++){
@@ -406,7 +419,7 @@ public class MainActivity extends Activity {
                     Bitmap image=decodeSampled(pageFile(dir,i),2000);
                     if(image==null)throw new IOException("Cannot read page "+number);
                     try{
-                        String recognized=Tasks.await(recognizer.process(InputImage.fromBitmap(image,0))).getText();
+                        String recognized=recognizer.read(image).text;
                         if(!recognized.trim().isEmpty())foundText=true;
                         if(count>1)combined.append("--- Page ").append(number).append(" ---\n");
                         combined.append(recognized);
