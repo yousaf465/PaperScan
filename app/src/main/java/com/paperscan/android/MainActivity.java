@@ -40,7 +40,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int SCAN = 100, SAVE = 101;
-    private static final int BG = 0xfff4f7f5, INK = 0xff182c28, MUTED = 0xff516760, GREEN = 0xff176b60;
+    private static final int BG = 0xfff6f6f0, INK = 0xff192e4c, MUTED = 0xff52625f, GREEN = 0xff126758, CARD = 0xfffffefa, LINE = 0xffdce0d8, SOFT = 0xffe8f2ec;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
     private File session;
@@ -90,9 +90,9 @@ public class MainActivity extends Activity {
     }
     private Button button(String label, boolean primary, View.OnClickListener action) {
         Button b = new Button(this); b.setText(label); b.setAllCaps(false); b.setTextSize(14);
-        b.setMinHeight(dp(48)); b.setPadding(dp(8), dp(8), dp(8), dp(8));
-        b.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}}, new int[]{0xff81918b, primary ? Color.WHITE : GREEN}));
-        b.setBackground(rounded(primary ? GREEN : Color.WHITE, 12, primary ? 0 : 0xffd4e0da));
+        b.setTypeface(Typeface.DEFAULT, Typeface.BOLD); b.setMinHeight(dp(48)); b.setPadding(dp(8), dp(8), dp(8), dp(8));
+        b.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}}, new int[]{0xff81918b, primary ? Color.WHITE : INK}));
+        b.setBackground(rounded(primary ? GREEN : CARD, 9, primary ? GREEN : LINE));
         b.setOnClickListener(action); return b;
     }
     private LinearLayout row(Button... buttons) {
@@ -104,23 +104,26 @@ public class MainActivity extends Activity {
         return r;
     }
     private void buildUi() {
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
+        LinearLayout mast=new LinearLayout(this);mast.setGravity(Gravity.CENTER_VERTICAL);mast.setBackgroundColor(INK);mast.setPadding(dp(19),dp(10),dp(19),dp(10));
+        TextView mark=text("▤",26,0xffc9e8d8,false);mark.setGravity(Gravity.CENTER);mark.setBackground(rounded(INK,10,0xff9ab6b3));mast.addView(mark,new LinearLayout.LayoutParams(dp(36),dp(36)));
+        LinearLayout brand=new LinearLayout(this);brand.setOrientation(LinearLayout.VERTICAL);brand.setPadding(dp(11),0,0,0);brand.addView(text("PaperScan",16,Color.WHITE,true));brand.addView(text("Document scanner",12,0xffcbd6df,false));mast.addView(brand,new LinearLayout.LayoutParams(0,-2,1));root.addView(mast,new LinearLayout.LayoutParams(-1,dp(65)));
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
         content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(18), dp(16), dp(18), dp(24)); scroll.addView(content);
+        content.setPadding(dp(18), dp(16), dp(18), dp(24)); scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if (Build.VERSION.SDK_INT >= 30) {
-            scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
                 v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom)); return insets;
             });
-        } else { scroll.setFitsSystemWindows(true); }
-        setContentView(scroll);
-        if (Build.VERSION.SDK_INT >= 30) scroll.requestApplyInsets();
-        add(text("PAPER / SCAN", 13, GREEN, true), 0);
-        add(text("Document scanner", 29, INK, true), 5);
+        } else { root.setFitsSystemWindows(true); }
+        setContentView(root);
+        if (Build.VERSION.SDK_INT >= 30) root.requestApplyInsets();
+        TextView heading=text("Document scanner",33,INK,false);heading.setTypeface(Typeface.SERIF);add(heading,0);
         subtitle = text("Auto crop  ·  Multi-page  ·  English OCR", 14, MUTED, false); add(subtitle, 4);
-        scanButton = button("+  Scan document / import", true, v -> startScan()); add(scanButton, 18);
-        gallery=button("Document gallery",false,v->openGallery());add(gallery,8);
+        scanButton = button("+  Scan document", true, v -> startScan());
+        gallery=button("Gallery",false,v->openGallery());
         documentTitle=text("No document selected",17,INK,true);add(documentTitle,12);
         rename=button("Rename document",false,v->{if(session!=null)renameDocument(session,null);});add(rename,6);
         LinearLayout statusRow = new LinearLayout(this); statusRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -128,7 +131,7 @@ public class MainActivity extends Activity {
         statusRow.addView(progress, new LinearLayout.LayoutParams(dp(22), dp(22)));
         status = text("Ready to scan", 13, MUTED, false); status.setPadding(dp(6),0,0,0);
         statusRow.addView(status, new LinearLayout.LayoutParams(0, -2, 1)); add(statusRow, 8);
-        FrameLayout frame = new FrameLayout(this); frame.setBackground(rounded(Color.WHITE, 14, 0xffd4e0da));
+        FrameLayout frame = new FrameLayout(this); frame.setBackground(rounded(CARD, 14, LINE));
         preview = new ImageView(this); preview.setScaleType(ImageView.ScaleType.FIT_CENTER); preview.setContentDescription("Scanned document preview");
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(-1,-1); ip.setMargins(dp(12),dp(12),dp(12),dp(12)); frame.addView(preview,ip);
         empty = text("No document yet\nTap Scan to get started", 16, MUTED, false); empty.setGravity(Gravity.CENTER); frame.addView(empty,new FrameLayout.LayoutParams(-1,-1));
@@ -145,7 +148,7 @@ public class MainActivity extends Activity {
         recognize = button("Recognize text · all pages", true, v -> runOcr()); add(recognize, 8);
         ocrText = new EditText(this); ocrText.setTextSize(15); ocrText.setTextColor(INK); ocrText.setHint("Recognized text appears here. You can edit it before exporting.");
         ocrText.setGravity(Gravity.TOP | Gravity.START); ocrText.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        ocrText.setMinLines(5); ocrText.setMaxLines(10); ocrText.setPadding(dp(12),dp(12),dp(12),dp(12)); ocrText.setBackground(rounded(Color.WHITE,12,0xffd4e0da)); add(ocrText,8);
+        ocrText.setMinLines(5); ocrText.setMaxLines(10); ocrText.setPadding(dp(12),dp(12),dp(12),dp(12)); ocrText.setBackground(rounded(Color.WHITE,8,0xffc9d1ca)); add(ocrText,8);
         ocrText.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
             public void onTextChanged(CharSequence s,int start,int before,int count) { if (copy != null) refreshControls(); }
@@ -155,6 +158,13 @@ public class MainActivity extends Activity {
         txt = button("Save TXT", false, v -> requestSave("txt")); add(row(copy,txt),8);
         clear = button("Delete current document", false, v -> confirmClear()); add(clear, 18);
         add(text("Scans and OCR are processed on your device. Scanner components may require an initial Google Play services download.", 12, MUTED, false), 12);
+        LinearLayout dock=new LinearLayout(this);dock.setOrientation(LinearLayout.VERTICAL);dock.setBackgroundColor(CARD);
+        View rule=new View(this);rule.setBackgroundColor(LINE);dock.addView(rule,new LinearLayout.LayoutParams(-1,dp(1)));
+        LinearLayout actions=new LinearLayout(this);actions.setPadding(dp(14),dp(9),dp(14),dp(9));
+        gallery.setBackground(rounded(SOFT,9,0xffcbded1));gallery.setTextColor(GREEN);
+        actions.addView(gallery,new LinearLayout.LayoutParams(0,dp(48),1));
+        LinearLayout.LayoutParams scanParams=new LinearLayout.LayoutParams(0,dp(48),1.6f);scanParams.leftMargin=dp(9);actions.addView(scanButton,scanParams);
+        dock.addView(actions);root.addView(dock,new LinearLayout.LayoutParams(-1,-2));
         content.setFocusableInTouchMode(true); content.requestFocus(); refreshControls();
     }
 
