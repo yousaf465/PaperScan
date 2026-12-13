@@ -18,7 +18,7 @@ final class OcrEngine implements AutoCloseable {
  private TessBaseAPI tess;
  OcrEngine(Context context,String lang)throws IOException {
    if("eng".equals(lang)){latin=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);return;}
-   File root=new File(context.getFilesDir(),"ocr-models"), data=new File(root,"tessdata");
+   File root=new File(context.getFilesDir(),"ocr-models-v2"), data=new File(root,"tessdata");
    if(!data.isDirectory()&&!data.mkdirs())throw new IOException("Cannot create OCR model directory");
    for(String code:lang.split("\\+")){
      File dest=new File(data,code+".traineddata");
@@ -31,7 +31,7 @@ final class OcrEngine implements AutoCloseable {
      }
    }
    tess=new TessBaseAPI();
-   if(!tess.init(root.getAbsolutePath(),lang)){tess.end();tess=null;throw new IOException("Cannot initialize Urdu OCR");}
+   if(!tess.init(root.getAbsolutePath()+File.separator,lang,TessBaseAPI.OEM_LSTM_ONLY)){tess.end();tess=null;throw new IOException("Cannot initialize Urdu OCR");}
    tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
  }
  Result read(Bitmap bitmap)throws Exception{
