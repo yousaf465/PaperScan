@@ -64,7 +64,7 @@ public class MainActivity extends Activity {
     private TextView status, pageLabel, empty, subtitle;
     private ImageView preview;
     private EditText ocrText;
-    private Button scanButton, prev, next, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename, share;
+    private Button enhance, scanButton, prev, next, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename, share;
     private TextView documentTitle;
     private boolean textDirty, loadingText;
     private ProgressBar progress;
@@ -150,6 +150,7 @@ public class MainActivity extends Activity {
         pageLabel = text("No pages", 14, INK, true); pageLabel.setGravity(Gravity.CENTER); add(pageLabel, 8);
         prev = button("‹ Previous", false, v -> { if (page > 0) {page--; showPage();} });
         next = button("Next ›", false, v -> { if (page + 1 < pageCount) {page++; showPage();} }); add(row(prev,next),6);
+        enhance=button("Enhance document",false,v->showEnhancement());add(enhance,8);
         add(text("Export", 19, INK, true), 18);
         add(text("Images: current page. Searchable PDF: all pages with automatic English OCR.", 13, MUTED, false), 4);
         jpeg = button("JPEG", false, v -> requestSave("jpeg")); png = button("PNG", false, v -> requestSave("png"));
@@ -218,7 +219,7 @@ public class MainActivity extends Activity {
         if(scanButton==null||clear==null)return;
         boolean has=pageCount>0 && !busy;
         scanButton.setEnabled(!busy);gallery.setEnabled(!busy);rename.setEnabled(has); prev.setEnabled(has&&page>0); next.setEnabled(has&&page+1<pageCount);
-        jpeg.setEnabled(has);share.setEnabled(has);png.setEnabled(has);pdf.setEnabled(has);recognize.setEnabled(has);clear.setEnabled(has);
+        enhance.setEnabled(has);jpeg.setEnabled(has);share.setEnabled(has);png.setEnabled(has);pdf.setEnabled(has);recognize.setEnabled(has);clear.setEnabled(has);
         boolean textReady=has && ocrText.length()>0;copy.setEnabled(textReady);txt.setEnabled(textReady);ocrText.setEnabled(!busy);languagePicker.setEnabled(!busy);
     }
     private void setBusy(boolean state,String msg) {busy=state;status.setText(msg);progress.setVisibility(state?View.VISIBLE:View.GONE);refreshControls();}
@@ -409,6 +410,90 @@ public class MainActivity extends Activity {
     }
     private static void copyFile(File source,File dest)throws IOException{
         try(InputStream in=new FileInputStream(source);OutputStream out=new FileOutputStream(dest)){transfer(in,out);}
+    }
+    private void showEnhancement(){
+        if(busy||session==null)return;
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);panel.addView(image,new LinearLayout.LayoutParams(-1,dp(210)));
+        Bitmap source=decodeSampled(pageFile(session,page),500);
+        if(source==null){toast("Cannot preview page");return;}
+        Spinner modes=new Spinner(this);
+        String[] labels={"Automatic document enhancement","Grayscale","Black and white","High contrast"};
+        modes.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels));panel.addView(modes);
+        CheckBox all=new CheckBox(this);all.setText("Apply to all pages");all.setChecked(true);panel.addView(all);
+        panel.addView(text("Save as a new copy. Original pages remain unchanged.",12,MUTED,false));
+        final Bitmap[] rendered={null};
+        modes.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){
+                Bitmap b=enhancedBitmap(source,pos);image.setImageBitmap(b);
+                if(rendered[0]!=null)rendered[0].recycle();rendered[0]=b;
+            }
+            public void onNothingSelected(AdapterView<?> parent){}
+        });
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Document enhancement").setView(panel)
+            .setNegativeButton("Cancel",null).setPositiveButton("Save enhanced copy",(d,w)->enhanceCopy(modes.getSelectedItemPosition(),all.isChecked())).create();
+        dialog.setOnDismissListener(d->{image.setImageDrawable(null);if(rendered[0]!=null)rendered[0].recycle();source.recycle();});
+        dialog.show();
+    }
+    private static Bitmap enhancedBitmap(Bitmap source,int mode){
+        int w=source.getWidth(),h=source.getHeight();Bitmap result=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        int[] row=new int[w];int[] histogram=new int[256];int low=0,high=255,threshold=160;
+        if(mode==0||mode==2){
+            int step=Math.max(1,Math.max(w,h)/600),total=0;
+            for(int y=0;y<h;y+=step){source.getPixels(row,0,w,0,y,w,1);for(int x=0;x<w;x+=step){int p=row[x];int g=(77*Color.red(p)+150*Color.green(p)+29*Color.blue(p))>>8;histogram[g]++;total++;}}
+            int sum=0;while(low<254&&sum+histogram[low]<total*0.02){sum+=histogram[low++];}
+            sum=0;while(high>low+1&&sum+histogram[high]<total*0.02){sum+=histogram[high--];}
+            if(high-low<30){low=0;high=255;}
+            if(mode==2){long weighted=0;for(int i=0;i<256;i++)weighted+=(long)i*histogram[i];long partial=0;int n=0;double best=-1;
+                for(int i=0;i<255;i++){n+=histogram[i];partial+=(long)i*histogram[i];if(n==0||n==total)continue;double delta=(double)partial/n-(double)(weighted-partial)/(total-n);double score=(double)n*(total-n)*delta*delta;if(score>best){best=score;threshold=i;}}}
+        }
+        for(int y=0;y<h;y++){source.getPixels(row,0,w,0,y,w,1);for(int x=0;x<w;x++){
+            int p=row[x],r=Color.red(p),g=Color.green(p),b=Color.blue(p),gray=(77*r+150*g+29*b)>>8;
+            if(mode==1){r=g=b=gray;}else if(mode==2){r=g=b=gray<=threshold?0:255;}
+            else if(mode==0){r=clamp((r-low)*255/(high-low));g=clamp((g-low)*255/(high-low));b=clamp((b-low)*255/(high-low));}
+            else{r=clamp((int)((r-128)*1.5+128));g=clamp((int)((g-128)*1.5+128));b=clamp((int)((b-128)*1.5+128));}
+            row[x]=Color.rgb(r,g,b);
+        }result.setPixels(row,0,w,0,y,w,1);}return result;
+    }
+    private static int clamp(int n){return Math.max(0,Math.min(255,n));}
+    private void enhanceCopy(int mode,boolean all){
+        if(busy||session==null||!saveEditedText())return;
+        File original=session;int count=pageCount,selected=page;String title=titleFor(original);
+        setBusy(true,"Enhancing document…");
+        worker.execute(()->{
+            File staging=new File(getFilesDir(),"enhance-"+UUID.randomUUID()),dest=new File(getFilesDir(),"scan-"+UUID.randomUUID());
+            try{
+                if(!staging.mkdir())throw new IOException("Cannot create enhanced copy");
+                try(android.graphics.pdf.PdfDocument doc=new android.graphics.pdf.PdfDocument()){
+                    for(int i=0;i<count;i++){
+                        File output=pageFile(staging,i);Bitmap input=null,filtered=null;
+                        try{
+                            if(all||i==selected){
+                                input=BitmapFactory.decodeFile(pageFile(original,i).getAbsolutePath());
+                                if(input==null)throw new IOException("Cannot read page "+(i+1));
+                                filtered=enhancedBitmap(input,mode);
+                                try(FileOutputStream out=new FileOutputStream(output)){if(!filtered.compress(Bitmap.CompressFormat.JPEG,96,out))throw new IOException("Cannot encode page");}
+                            }else copyFile(pageFile(original,i),output);
+                        }finally{if(filtered!=null)filtered.recycle();if(input!=null)input.recycle();}
+                        Bitmap bitmap=decodeSampled(output,1800);
+                        if(bitmap==null)throw new IOException("Cannot create PDF page");
+                        try{
+                            int width=bitmap.getWidth()>=bitmap.getHeight()?842:595,height=width==842?595:842;
+                            float scale=Math.min((float)width/bitmap.getWidth(),(float)height/bitmap.getHeight());
+                            float bw=bitmap.getWidth()*scale,bh=bitmap.getHeight()*scale;
+                            android.graphics.pdf.PdfDocument.Page p=doc.startPage(new android.graphics.pdf.PdfDocument.PageInfo.Builder(width,height,i+1).create());
+                            p.getCanvas().drawColor(Color.WHITE);
+                            p.getCanvas().drawBitmap(bitmap,null,new android.graphics.RectF((width-bw)/2,(height-bh)/2,(width+bw)/2,(height+bh)/2),new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
+                            doc.finishPage(p);
+                        }finally{bitmap.recycle();}
+                    }
+                    try(FileOutputStream out=new FileOutputStream(new File(staging,"document.pdf"))){doc.writeTo(out);}
+                }
+                writeTextAtomic(new File(staging,"title.txt"),title+" (enhanced)");
+                if(!staging.renameTo(dest))throw new IOException("Cannot publish enhanced copy");
+                runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()){if(selectDocument(dest))setBusy(false,"Enhanced copy saved · OCR can be rerun");else setBusy(false,"Enhanced copy saved in gallery");}});
+            }catch(Exception|OutOfMemoryError e){deleteTree(staging);runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())fail("Enhancement failed",e);});}
+        });
     }
     private void runOcr() {
         if(busy||session==null)return;
