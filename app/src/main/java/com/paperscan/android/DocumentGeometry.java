@@ -12,7 +12,7 @@ final class DocumentGeometry {
         float area=0;
         for(int i=0;i<4;i++){
             int a=2*i,b=2*((i+1)%4),c=2*((i+2)%4);
-            if(!Float.isFinite(q[a])||!Float.isFinite(q[a+1])||q[a]<0||q[a]>1||q[a+1]<0||q[a+1]>1)return false;
+            if(!(q[a]>=0&&q[a]<=1&&q[a+1]>=0&&q[a+1]<=1))return false;
             float dx=q[b]-q[a],dy=q[b+1]-q[a+1];
             if(dx*dx+dy*dy<0.0016f||dx*(q[c+1]-q[b+1])-dy*(q[c]-q[b])<=0.001f)return false;
             area+=q[a]*q[b+1]-q[b]*q[a+1];
