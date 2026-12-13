@@ -464,7 +464,8 @@ public class MainActivity extends Activity {
             File staging=new File(getFilesDir(),"enhance-"+UUID.randomUUID()),dest=new File(getFilesDir(),"scan-"+UUID.randomUUID());
             try{
                 if(!staging.mkdir())throw new IOException("Cannot create enhanced copy");
-                try(android.graphics.pdf.PdfDocument doc=new android.graphics.pdf.PdfDocument()){
+                android.graphics.pdf.PdfDocument doc=new android.graphics.pdf.PdfDocument();
+                try{
                     for(int i=0;i<count;i++){
                         File output=pageFile(staging,i);Bitmap input=null,filtered=null;
                         try{
@@ -488,7 +489,7 @@ public class MainActivity extends Activity {
                         }finally{bitmap.recycle();}
                     }
                     try(FileOutputStream out=new FileOutputStream(new File(staging,"document.pdf"))){doc.writeTo(out);}
-                }
+                }finally{doc.close();}
                 writeTextAtomic(new File(staging,"title.txt"),title+" (enhanced)");
                 if(!staging.renameTo(dest))throw new IOException("Cannot publish enhanced copy");
                 runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()){if(selectDocument(dest))setBusy(false,"Enhanced copy saved · OCR can be rerun");else setBusy(false,"Enhanced copy saved in gallery");}});
