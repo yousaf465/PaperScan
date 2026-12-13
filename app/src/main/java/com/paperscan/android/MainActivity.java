@@ -413,27 +413,42 @@ public class MainActivity extends Activity {
     }
     private void showEnhancement(){
         if(busy||session==null)return;
-        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-        ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);panel.addView(image,new LinearLayout.LayoutParams(-1,dp(210)));
         Bitmap source=decodeSampled(pageFile(session,page),500);
         if(source==null){toast("Cannot preview page");return;}
-        Spinner modes=new Spinner(this);
-        String[] labels={"Automatic document enhancement","Grayscale","Black and white","High contrast"};
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(12),dp(8),dp(12),dp(8));
+        float[] detected=DocumentGeometry.detect(source);
+        CropEditorView crop=new CropEditorView(this,source,detected);panel.addView(crop,new LinearLayout.LayoutParams(-1,dp(270)));
+        TextView hint=text(DocumentGeometry.isFull(detected)?"No reliable paper border found. Drag corners to crop.":"Paper border detected. Drag corners to refine.",12,MUTED,false);panel.addView(hint);
+        Button auto=button("Auto crop",false,v->{float[] q=DocumentGeometry.detect(source);crop.selection(q);hint.setText(DocumentGeometry.isFull(q)?"No reliable border found; full page retained.":"Border detected. Adjust corners if needed.");});
+        Button reset=button("Reset crop",false,v->{crop.selection(DocumentGeometry.full());hint.setText("Full page selected");});panel.addView(row(auto,reset));
+        Spinner modes=new Spinner(this);String[] labels={"Automatic document enhancement","Grayscale","Black and white","High contrast","Original color (crop only)"};
         modes.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels));panel.addView(modes);
-        CheckBox all=new CheckBox(this);all.setText("Apply to all pages");all.setChecked(true);panel.addView(all);
-        panel.addView(text("Save as a new copy. Original pages remain unchanged.",12,MUTED,false));
-        final Bitmap[] rendered={null};
-        modes.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){
-                Bitmap b=enhancedBitmap(source,pos);image.setImageBitmap(b);
-                if(rendered[0]!=null)rendered[0].recycle();rendered[0]=b;
-            }
-            public void onNothingSelected(AdapterView<?> parent){}
-        });
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Document enhancement").setView(panel)
-            .setNegativeButton("Cancel",null).setPositiveButton("Save enhanced copy",(d,w)->enhanceCopy(modes.getSelectedItemPosition(),all.isChecked())).create();
-        dialog.setOnDismissListener(d->{image.setImageDrawable(null);if(rendered[0]!=null)rendered[0].recycle();source.recycle();});
-        dialog.show();
+        CheckBox deskew=new CheckBox(this);deskew.setText("Auto deskew (horizontal and vertical alignment)");deskew.setChecked(true);panel.addView(deskew);
+        CheckBox all=new CheckBox(this);all.setText("Apply to all pages (auto crop other pages)");all.setChecked(false);panel.addView(all);
+        panel.addView(button("Preview corrected page",false,v->{
+            Bitmap corrected=null;
+            try{
+                corrected=correctedBitmap(source,crop.selection(),deskew.isChecked(),modes.getSelectedItemPosition());
+                final Bitmap result=corrected;ImageView previewImage=new ImageView(this);previewImage.setScaleType(ImageView.ScaleType.FIT_CENTER);previewImage.setImageBitmap(result);
+                AlertDialog previewDialog=new AlertDialog.Builder(this).setTitle("Corrected page preview").setView(previewImage).setPositiveButton("Back to editor",null).create();
+                previewDialog.setOnDismissListener(d->{previewImage.setImageDrawable(null);if(result!=source)result.recycle();});previewDialog.show();
+            }catch(Exception|OutOfMemoryError e){if(corrected!=null&&corrected!=source)corrected.recycle();toast("Cannot preview correction");}
+        }));
+        panel.addView(text("Manual corners apply to this page. Other pages use automatic detection. A separate copy preserves originals.",12,MUTED,false));
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Document enhancement").setView(scroll)
+            .setNegativeButton("Cancel",null).setPositiveButton("Save enhanced copy",(d,w)->enhanceCopy(modes.getSelectedItemPosition(),all.isChecked(),crop.selection(),deskew.isChecked())).create();
+        dialog.setOnDismissListener(d->source.recycle());dialog.show();
+    }
+    private static Bitmap correctedBitmap(Bitmap source,float[] q,boolean straighten,int mode){
+        Bitmap cropped=source,rotated=source,output=null;
+        try{
+            cropped=DocumentGeometry.crop(source,q);rotated=straighten?DocumentGeometry.deskew(cropped):cropped;
+            output=mode==4?rotated:enhancedBitmap(rotated,mode);return output;
+        }finally{
+            if(cropped!=source&&cropped!=output&&cropped!=rotated)cropped.recycle();
+            if(rotated!=source&&rotated!=output)rotated.recycle();
+        }
     }
     private static Bitmap enhancedBitmap(Bitmap source,int mode){
         int w=source.getWidth(),h=source.getHeight();Bitmap result=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
@@ -456,7 +471,7 @@ public class MainActivity extends Activity {
         }result.setPixels(row,0,w,0,y,w,1);}return result;
     }
     private static int clamp(int n){return Math.max(0,Math.min(255,n));}
-    private void enhanceCopy(int mode,boolean all){
+    private void enhanceCopy(int mode,boolean all,float[] selection,boolean straighten){
         if(busy||session==null||!saveEditedText())return;
         File original=session;int count=pageCount,selected=page;String title=titleFor(original);
         setBusy(true,"Enhancing document…");
@@ -472,10 +487,10 @@ public class MainActivity extends Activity {
                             if(all||i==selected){
                                 input=BitmapFactory.decodeFile(pageFile(original,i).getAbsolutePath());
                                 if(input==null)throw new IOException("Cannot read page "+(i+1));
-                                filtered=enhancedBitmap(input,mode);
+                                filtered=correctedBitmap(input,i==selected?selection:DocumentGeometry.detect(input),straighten,mode);
                                 try(FileOutputStream out=new FileOutputStream(output)){if(!filtered.compress(Bitmap.CompressFormat.JPEG,96,out))throw new IOException("Cannot encode page");}
                             }else copyFile(pageFile(original,i),output);
-                        }finally{if(filtered!=null)filtered.recycle();if(input!=null)input.recycle();}
+                        }finally{if(filtered!=null&&filtered!=input)filtered.recycle();if(input!=null)input.recycle();}
                         Bitmap bitmap=decodeSampled(output,1800);
                         if(bitmap==null)throw new IOException("Cannot create PDF page");
                         try{
