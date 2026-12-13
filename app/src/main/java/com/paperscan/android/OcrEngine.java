@@ -31,7 +31,7 @@ final class OcrEngine implements AutoCloseable {
      }
    }
    tess=new TessBaseAPI();
-   if(!tess.init(root.getAbsolutePath()+File.separator,lang,TessBaseAPI.OEM_LSTM_ONLY)){tess.end();tess=null;throw new IOException("Cannot initialize Urdu OCR");}
+   if(!tess.init(root.getAbsolutePath()+File.separator,lang,TessBaseAPI.OEM_LSTM_ONLY)){tess.recycle();tess=null;throw new IOException("Cannot initialize Urdu OCR");}
    tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
  }
  Result read(Bitmap bitmap)throws Exception{
@@ -52,5 +52,5 @@ final class OcrEngine implements AutoCloseable {
    }
    return r;
  }
- public void close(){if(latin!=null)latin.close();if(tess!=null)tess.end();}
+ public void close(){if(latin!=null)latin.close();if(tess!=null)tess.recycle();}
 }
