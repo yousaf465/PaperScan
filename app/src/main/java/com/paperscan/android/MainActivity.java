@@ -2,6 +2,8 @@ package com.paperscan.android;
 
 import android.app.Activity;
 import androidx.core.content.FileProvider;
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
+import com.tom_roush.pdfbox.pdmodel.PDDocument;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -64,7 +66,7 @@ public class MainActivity extends Activity {
     private TextView status, pageLabel, empty, subtitle;
     private ImageView preview;
     private EditText ocrText;
-    private Button enhance, scanButton, prev, next, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename, share;
+    private Button enhance, scanButton, prev, next, deletePage, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename, share;
     private TextView documentTitle;
     private boolean textDirty, loadingText;
     private ProgressBar progress;
@@ -73,6 +75,7 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("scanner", MODE_PRIVATE);
+        PageDeletion.recover(getFilesDir());
         restoreScan();
         if (state != null) {
             page = Math.max(0, Math.min(state.getInt("page"), pageCount - 1));
@@ -150,6 +153,7 @@ public class MainActivity extends Activity {
         pageLabel = text("No pages", 14, INK, true); pageLabel.setGravity(Gravity.CENTER); add(pageLabel, 8);
         prev = button("‹ Previous", false, v -> { if (page > 0) {page--; showPage();} });
         next = button("Next ›", false, v -> { if (page + 1 < pageCount) {page++; showPage();} }); add(row(prev,next),6);
+        deletePage=button("Delete this page",false,v->confirmDeletePage());add(deletePage,6);
         enhance=button("Enhance document",false,v->showEnhancement());add(enhance,8);
         add(text("Export", 19, INK, true), 18);
         add(text("Images: current page. Searchable PDF: all pages with automatic English OCR.", 13, MUTED, false), 4);
@@ -219,6 +223,8 @@ public class MainActivity extends Activity {
         if(scanButton==null||clear==null)return;
         boolean has=pageCount>0 && !busy;
         scanButton.setEnabled(!busy);gallery.setEnabled(!busy);rename.setEnabled(has); prev.setEnabled(has&&page>0); next.setEnabled(has&&page+1<pageCount);
+        deletePage.setVisibility(pageCount>1?View.VISIBLE:View.GONE);
+        deletePage.setEnabled(has&&pageCount>1);
         enhance.setEnabled(has);jpeg.setEnabled(has);share.setEnabled(has);png.setEnabled(has);pdf.setEnabled(has);recognize.setEnabled(has);clear.setEnabled(has);
         boolean textReady=has && ocrText.length()>0;copy.setEnabled(textReady);txt.setEnabled(textReady);ocrText.setEnabled(!busy);languagePicker.setEnabled(!busy);
     }
@@ -546,6 +552,40 @@ public class MainActivity extends Activity {
     private void loadSavedText() {
         File file=new File(session,"ocr.txt");if(!file.isFile())file=new File(session,"pdf-ocr.txt");if(!file.isFile())return;
         try(InputStream in=new FileInputStream(file);ByteArrayOutputStream out=new ByteArrayOutputStream()){transfer(in,out);setDocumentText(new String(out.toByteArray(),StandardCharsets.UTF_8));}catch(IOException ignored){}
+    }
+    private void confirmDeletePage(){
+        if(busy||session==null||pageCount<=1)return;
+        final File original=session;
+        final int selected=page,count=pageCount;
+        new AlertDialog.Builder(this).setTitle("Delete page "+(selected+1)+" of "+count+"?")
+            .setMessage("Only this page will be removed. The remaining pages will stay in the same document. Saved OCR text, including edits, will be cleared and can be recognized again. Previously exported files are unaffected.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Delete page",(d,w)->{
+                if(busy||!original.equals(session)||pageCount!=count||page!=selected||!saveEditedText())return;
+                final String title=titleFor(original);
+                setBusy(true,"Deleting page…");
+                worker.execute(()->{
+                    try{
+                        PDFBoxResourceLoader.init(getApplicationContext());
+                        PageDeletion.remove(original,count,selected,title,(source,target)->{
+                            try(PDDocument pdf=PDDocument.load(source)){
+                                if(pdf.getNumberOfPages()!=count)throw new IOException("PDF page count does not match the scan");
+                                pdf.removePage(selected);
+                                pdf.save(target);
+                            }
+                        });
+                        prefs.edit().putInt("pages",count-1).apply();
+                        runOnUiThread(()->{
+                            if(isFinishing()||isDestroyed())return;
+                            pageCount=count-1;page=Math.min(selected,pageCount-1);
+                            setDocumentText("");showPage();
+                            setBusy(false,"Page deleted · "+pageCount+" remaining");
+                        });
+                    }catch(Exception|OutOfMemoryError e){
+                        runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())fail("Could not delete page",e);});
+                    }
+                });
+            }).show();
     }
     private void confirmClear(){new AlertDialog.Builder(this).setTitle("Delete document?").setMessage("This permanently removes this document from the gallery. Previously exported files are not affected.").setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{
         File old=session;if(!prefs.edit().remove("session").remove("pages").commit()){toast("Cannot clear scan index");return;}
