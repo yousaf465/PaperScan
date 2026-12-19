@@ -111,4 +111,26 @@ public class PageDeletionTest {
         assertEquals("remaining page", read(page(dir, 0)));
         assertEquals("replacement PDF", read(new File(dir, "document.pdf")));
     }
+
+    @Test public void appendInOrder() throws IOException {
+        File dir=scan(2);
+        PageDeletion.append(dir,2,"My scan",2,(i,f)->write(f,"new-"+i),PageDeletionTest::writePdf);
+        assertEquals("image-0",read(page(dir,0)));
+        assertEquals("image-1",read(page(dir,1)));
+        assertEquals("new-0",read(page(dir,2)));
+        assertEquals("new-1",read(page(dir,3)));
+        assertEquals("old OCR",read(new File(dir,"ocr.txt")));
+        assertFalse(new File(dir,"searchable-v2-eng.pdf").exists());
+    }
+    @Test public void failedAppendKeepsScan() throws IOException {
+        File dir=scan(1);
+        assertThrows(IOException.class,()->PageDeletion.append(dir,1,"My scan",1,(i,f)->{},PageDeletionTest::writePdf));
+        assertEquals("original PDF",read(new File(dir,"document.pdf")));
+        assertFalse(page(dir,1).exists());
+        assertTrue(new File(dir,"searchable-v2-eng.pdf").exists());
+    }
+    @Test public void enforceLimit() throws IOException {
+        File dir=scan(20);
+        assertThrows(IOException.class,()->PageDeletion.append(dir,20,"My scan",1,(i,f)->write(f,"new"),PageDeletionTest::writePdf));
+    }
 }

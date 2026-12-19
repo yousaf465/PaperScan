@@ -66,7 +66,9 @@ public class MainActivity extends Activity {
     private TextView status, pageLabel, empty, subtitle;
     private ImageView preview;
     private EditText ocrText;
-    private Button enhance, scanButton, prev, next, deletePage, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename, share;
+    private static final int APPEND=102;
+    private String appendTarget;
+    private Button addPages, enhance, scanButton, prev, next, deletePage, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename, share;
     private TextView documentTitle;
     private boolean textDirty, loadingText;
     private ProgressBar progress;
@@ -79,6 +81,7 @@ public class MainActivity extends Activity {
         restoreScan();
         if (state != null) {
             page = Math.max(0, Math.min(state.getInt("page"), pageCount - 1));
+            appendTarget=state.getString("appendTarget");
             pendingKind = state.getString("pendingKind");
             pendingPage = state.getInt("pendingPage");
             pendingSession = state.getString("pendingSession");
@@ -153,6 +156,14 @@ public class MainActivity extends Activity {
         pageLabel = text("No pages", 14, INK, true); pageLabel.setGravity(Gravity.CENTER); add(pageLabel, 8);
         prev = button("‹ Previous", false, v -> { if (page > 0) {page--; showPage();} });
         next = button("Next ›", false, v -> { if (page + 1 < pageCount) {page++; showPage();} }); add(row(prev,next),6);
+        addPages=button("Add pages",false,v->{
+            if(busy||session==null)return;
+            if(pageCount>=20){toast("This document has reached the 20-page limit.");return;}
+            if(saveEditedText()){
+                appendTarget=session.getName();
+                launchScanner(APPEND,20-pageCount);
+            }
+        });add(addPages,6);
         deletePage=button("Delete this page",false,v->confirmDeletePage());add(deletePage,6);
         enhance=button("Enhance document",false,v->showEnhancement());add(enhance,8);
         add(text("Export", 19, INK, true), 18);
@@ -223,6 +234,8 @@ public class MainActivity extends Activity {
         if(scanButton==null||clear==null)return;
         boolean has=pageCount>0 && !busy;
         scanButton.setEnabled(!busy);gallery.setEnabled(!busy);rename.setEnabled(has); prev.setEnabled(has&&page>0); next.setEnabled(has&&page+1<pageCount);
+        addPages.setVisibility(pageCount>0?View.VISIBLE:View.GONE);
+        addPages.setEnabled(has);
         deletePage.setVisibility(pageCount>1?View.VISIBLE:View.GONE);
         deletePage.setEnabled(has&&pageCount>1);
         enhance.setEnabled(has);jpeg.setEnabled(has);share.setEnabled(has);png.setEnabled(has);pdf.setEnabled(has);recognize.setEnabled(has);clear.setEnabled(has);
@@ -236,26 +249,30 @@ public class MainActivity extends Activity {
     }
     private void startScan() {
         if(busy)return;
-        if(saveEditedText())launchScanner();
+        if(saveEditedText())launchScanner(SCAN,20);
     }
-    private void launchScanner() {
+    private void launchScanner(int code,int limit) {
         setBusy(true,"Opening scanner…");
         GmsDocumentScannerOptions options = new GmsDocumentScannerOptions.Builder()
-            .setGalleryImportAllowed(true).setPageLimit(20)
+            .setGalleryImportAllowed(true).setPageLimit(limit)
             .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
             .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL).build();
         GmsDocumentScanning.getClient(options).getStartScanIntent(this)
-            .addOnSuccessListener(this, sender -> {try{startIntentSenderForResult(sender,SCAN,null,0,0,0);}catch(Exception e){fail("Cannot open scanner",e);}})
+            .addOnSuccessListener(this, sender -> {try{startIntentSenderForResult(sender,code,null,0,0,0);}catch(Exception e){fail("Cannot open scanner",e);}})
             .addOnFailureListener(this,e->fail("Scanner unavailable",e));
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if(request==SCAN) {
+        if(request==SCAN||request==APPEND) {
             if(result!=RESULT_OK || data==null) {setBusy(false,"Scan cancelled");return;}
             GmsDocumentScanningResult scan=GmsDocumentScanningResult.fromActivityResultIntent(data);
             if(scan==null||scan.getPages()==null||scan.getPages().isEmpty()||scan.getPdf()==null){setBusy(false,"No scan returned");return;}
             List<Uri> images=new ArrayList<>();for(GmsDocumentScanningResult.Page p:scan.getPages())images.add(p.getImageUri());
-            storeScan(images,scan.getPdf().getUri());
+            if(request==APPEND){
+                if(session==null||!session.getName().equals(appendTarget)){setBusy(false,"Original document unavailable");return;}
+                appendTarget=null;
+                appendScan(images,scan.getPdf().getUri());
+            }else storeScan(images,scan.getPdf().getUri());
         } else if(request==SAVE) {
             String kind=pendingKind; int index=pendingPage; String name=pendingSession; String text=pendingText;
             pendingKind=null;pendingSession=null;pendingText=null;
@@ -264,6 +281,38 @@ public class MainActivity extends Activity {
             writeExport(data.getData(),kind,new File(getFilesDir(),name),index,text);
         }
     }
+    private void appendScan(List<Uri> images,Uri pdfUri){
+        File original=session;
+        int count=pageCount,total=count+images.size();
+        String title=titleFor(original);
+        setBusy(true,"Adding pages…");
+        worker.execute(()->{
+            try{
+                PDFBoxResourceLoader.init(getApplicationContext());
+                PageDeletion.append(original,count,title,images.size(),
+                    (i,target)->copyUri(images.get(i),target),(source,target)->{
+                        try(InputStream stream=getContentResolver().openInputStream(pdfUri)){
+                            if(stream==null)throw new IOException("Cannot open new PDF");
+                            try(PDDocument doc=PDDocument.load(source);PDDocument extra=PDDocument.load(stream)){
+                                if(doc.getNumberOfPages()!=count||extra.getNumberOfPages()!=images.size())
+                                    throw new IOException("PDF page count mismatch");
+                                for(int i=0;i<images.size();i++)doc.importPage(extra.getPage(i));
+                                doc.save(target);
+                            }
+                        }
+                    });
+                prefs.edit().putInt("pages",total).apply();
+                runOnUiThread(()->{
+                    if(isFinishing()||isDestroyed())return;
+                    page=count;pageCount=total;setDocumentText("");loadSavedText();showPage();
+                    setBusy(false,"Pages added · Run text recognition for updated TXT");
+                });
+            }catch(Exception|OutOfMemoryError e){
+                runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())fail("Could not add pages",e);});
+            }
+        });
+    }
+
     private void storeScan(List<Uri> images,Uri pdfUri) {
         setBusy(true,"Saving scanned pages…");
         worker.execute(()->{
@@ -699,6 +748,6 @@ public class MainActivity extends Activity {
     }
     @Override protected void onPause(){if(!busy)saveEditedText();super.onPause();}
     private static void deleteTree(File f){File[] children=f.listFiles();if(children!=null)for(File child:children)deleteTree(child);f.delete();}
-    @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putInt("page",page);out.putString("pendingKind",pendingKind);out.putInt("pendingPage",pendingPage);out.putString("pendingSession",pendingSession);out.putString("pendingText",pendingText);}
+    @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("appendTarget",appendTarget);out.putInt("page",page);out.putString("pendingKind",pendingKind);out.putInt("pendingPage",pendingPage);out.putString("pendingSession",pendingSession);out.putString("pendingText",pendingText);}
     @Override protected void onDestroy(){worker.shutdown();super.onDestroy();}
 }

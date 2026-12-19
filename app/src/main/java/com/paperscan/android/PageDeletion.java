@@ -45,6 +45,20 @@ final class PageDeletion {
                 || !original.isDirectory() || !original.getName().startsWith("scan-")) {
             throw new IOException("Invalid page selection");
         }
+        rewrite(original,count,selected,title,0,null,writer);
+    }
+
+    interface PageWriter { void write(int index, File target) throws IOException; }
+
+    static synchronized void append(File original,int count,String title,int added,
+                                    PageWriter images,PdfWriter writer) throws IOException {
+        if(count<1 || count>20 || added<1 || added>20-count || !original.isDirectory()
+                || !original.getName().startsWith("scan-")) throw new IOException("Invalid page count");
+        rewrite(original,count,-1,title,added,images,writer);
+    }
+
+    private static void rewrite(File original,int count,int selected,String title,int added,
+                                PageWriter images,PdfWriter writer) throws IOException {
         File root = original.getParentFile();
         File backup = new File(root, BACKUP + original.getName());
         File stage = new File(root, STAGE + UUID.randomUUID());
@@ -65,6 +79,13 @@ final class PageDeletion {
                 if (i != selected) copy(source, pageFile(stage, next++));
             }
 
+            for(int i=0;i<added;i++){
+                File target=pageFile(stage,next++);
+                images.write(i,target);
+                if(!target.isFile() || target.length()==0) throw new IOException("Empty added page");
+            }
+            if(added>0 && new File(original,"ocr.txt").isFile())
+                copy(new File(original,"ocr.txt"),new File(stage,"ocr.txt"));
             File replacementPdf = new File(stage, "document.pdf");
             writer.write(originalPdf, replacementPdf);
             if (!replacementPdf.isFile() || replacementPdf.length() == 0) {
@@ -73,7 +94,7 @@ final class PageDeletion {
             try (FileOutputStream out = new FileOutputStream(new File(stage, "title.txt"))) {
                 out.write(title.getBytes(StandardCharsets.UTF_8));
             }
-            // Do not copy OCR indexes or cached searchable PDFs: they describe the old pages.
+            // Do not copy PDF OCR indexes or cached searchable PDFs: they describe the old pages.
             if (!original.renameTo(backup)) throw new IOException("Cannot back up document");
             if (!stage.renameTo(original)) {
                 throw new IOException("Cannot replace document; original pages are backed up");
