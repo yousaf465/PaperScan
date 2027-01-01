@@ -144,7 +144,9 @@ public class MainActivity extends Activity {
         subtitle = text("Auto crop  ·  Multi-page  ·  English / Urdu OCR", 14, MUTED, false); add(subtitle, 4);
         scanButton = button("+  Scan document", true, v -> startScan());
         gallery=button("Gallery",false,v->openGallery());
-        folderImport=button("Import from folder",false,v->pickFolder());add(folderImport,10);
+        folderImport=button("Import images or PDFs",false,v->new AlertDialog.Builder(this).setTitle("Import scans")
+            .setItems(new String[]{"All PDFs from a folder","Choose PDF files","Images from a folder"},(d,i)->pickFolder(i))
+            .setNegativeButton("Cancel",null).show());add(folderImport,10);
         documentTitle=text("No document selected",17,INK,true);add(documentTitle,12);
         rename=button("Rename document",false,v->{if(session!=null)renameDocument(session,null);});add(rename,6);
         LinearLayout statusRow = new LinearLayout(this); statusRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -278,8 +280,18 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if(request==FOLDER){
-            if(result==RESULT_OK&&data!=null&&data.getData()!=null)readFolder(data.getData());
+        if(request==PDF_FILES){
+            if(result!=RESULT_OK||data==null){setBusy(false,"Import cancelled");return;}
+            List<Uri> files=new ArrayList<>();
+            ClipData clip=data.getClipData();
+            if(clip!=null){
+                for(int i=0;i<clip.getItemCount();i++)files.add(clip.getItemAt(i).getUri());
+            }else if(data.getData()!=null)files.add(data.getData());
+            if(files.isEmpty())setBusy(false,"No PDFs selected");else importPdfs(files,null);
+            return;
+        }
+        if(request==FOLDER||request==PDF_FOLDER){
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null)readFolder(data.getData(),request==PDF_FOLDER);
             else setBusy(false,"Folder import cancelled");
             return;
         }
@@ -343,6 +355,14 @@ public class MainActivity extends Activity {
             ArrayList<Uri> list=intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
             if(list!=null)pages.addAll(list);
         }else return;
+        if("application/pdf".equals(intent.getType())&&!pages.isEmpty()){
+            for(Uri uri:pages)if(uri==null||!"content".equals(uri.getScheme())||
+                (getPackageName()+".files").equals(uri.getAuthority()))return;
+            new AlertDialog.Builder(this).setTitle("Import "+pages.size()+" PDF(s) as scanned pages?")
+                .setPositiveButton("Import",(d,i)->importPdfs(pages,null))
+                .setNegativeButton("Cancel",null).show();
+            return;
+        }
         if(pages.isEmpty()||pages.size()>20){toast("Share 1 to 20 JPEG pages at a time");return;}
         for(Uri uri:pages)if(uri==null||!"content".equals(uri.getScheme())||
             (getPackageName()+".files").equals(uri.getAuthority())){toast("Invalid image source");return;}
@@ -352,17 +372,98 @@ public class MainActivity extends Activity {
             .setPositiveButton("Import",(d,i)->storeScan(pages,null)).show();
     }
 
-    private static final int FOLDER=104;
-    private void pickFolder(){
+    private void importPdfs(List<Uri> sources,List<String> names){
+        setBusy(true,"Importing PDFs…");
+        worker.execute(()->{
+            List<File> saved=new ArrayList<>();
+            List<String> failures=new ArrayList<>();
+            for(int i=0;i<sources.size();i++){
+                Uri uri=sources.get(i);
+                String title=names==null?"PDF "+(i+1):names.get(i);
+                File temp=null;
+                int before=saved.size();
+                try{
+                    if(names==null){
+                        try(android.database.Cursor c=getContentResolver().query(uri,
+                                new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+                            if(c!=null&&c.moveToFirst()&&!c.isNull(0))title=c.getString(0).replaceFirst("(?i)[.]pdf$","");
+                        }
+                    }
+                    temp=File.createTempFile("import-", ".pdf",getCacheDir());
+                    copyUri(uri,temp);
+                    renderPdf(temp,title,i+1,sources.size(),saved);
+                }catch(Exception|OutOfMemoryError e){
+                    while(saved.size()>before)deleteTree(saved.remove(saved.size()-1));
+                    failures.add(title+" — "+(e instanceof SecurityException?"Locked or inaccessible":
+                        e instanceof OutOfMemoryError?"Insufficient memory":"Could not open or save PDF"));
+                }finally{if(temp!=null)temp.delete();}
+            }
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing())return;
+                if(!saved.isEmpty())selectDocument(saved.get(0));
+                setBusy(false,(sources.size()-failures.size())+" of "+sources.size()+" PDFs imported · "+saved.size()+" scans");
+                if(!failures.isEmpty())new AlertDialog.Builder(this).setTitle("Skipped PDFs")
+                    .setItems(failures.toArray(new String[0]),null).setPositiveButton("OK",null).show();
+            });
+        });
+    }
+
+    private void renderPdf(File input,String title,int number,int total,List<File> saved)throws IOException{
+        try(android.os.ParcelFileDescriptor fd=android.os.ParcelFileDescriptor.open(input,android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+            android.graphics.pdf.PdfRenderer renderer=new android.graphics.pdf.PdfRenderer(fd)){
+            int count=renderer.getPageCount();
+            if(count<1)throw new IOException("Empty PDF");
+            for(int start=0;start<count;start+=20){
+                File stage=new File(getFilesDir(),"import-"+UUID.randomUUID());
+                File dest=new File(getFilesDir(),"scan-"+UUID.randomUUID());
+                if(!stage.mkdir())throw new IOException("Cannot create scan folder");
+                try{
+                    List<File> pages=new ArrayList<>();
+                    for(int i=start;i<Math.min(count,start+20);i++){
+                        int current=i+1;
+                        runOnUiThread(()->status.setText("PDF "+number+" of "+total+" · page "+current+" of "+count));
+                        File image=pageFile(stage,i-start);
+                        try(android.graphics.pdf.PdfRenderer.Page p=renderer.openPage(i);
+                            FileOutputStream out=new FileOutputStream(image)){
+                            int w=p.getWidth(),h=p.getHeight();
+                            if(w<1||h<1)throw new IOException("Invalid page");
+                            double scale=2400.0/Math.max(w,h);
+                            Bitmap bitmap=Bitmap.createBitmap(Math.max(1,(int)Math.round(w*scale)),
+                                Math.max(1,(int)Math.round(h*scale)),Bitmap.Config.ARGB_8888);
+                            try{
+                                bitmap.eraseColor(Color.WHITE);
+                                p.render(bitmap,null,null,android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                                if(!bitmap.compress(Bitmap.CompressFormat.JPEG,94,out))throw new IOException("Cannot save page");
+                            }finally{bitmap.recycle();}
+                        }
+                        pages.add(image);
+                    }
+                    ScanExport.pdf(getApplicationContext(),pages,new File(stage,"document.pdf"),false);
+                    writeTextAtomic(new File(stage,"title.txt"),FolderOrder.partTitle(title,start,count));
+                    if(!stage.renameTo(dest))throw new IOException("Cannot publish scan");
+                    saved.add(dest);
+                }finally{if(stage.exists())deleteTree(stage);}
+            }
+        }
+    }
+
+    private static final int FOLDER=104,PDF_FOLDER=105,PDF_FILES=106;
+    private void pickFolder(int mode){
         if(busy||!saveEditedText())return;
-        setBusy(true,"Choose a folder containing JPEG or PNG scans");
-        try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),FOLDER);}
+        setBusy(true,mode==2?"Choose a folder containing images":"Choose PDFs to import");
+        try{
+            if(mode==1){
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/pdf").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true),PDF_FILES);
+                return;
+            }
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),mode==0?PDF_FOLDER:FOLDER);}
         catch(Exception e){fail("Cannot open folder picker",e);}
     }
 
-    private void readFolder(Uri tree){
-        setBusy(true,"Looking for scanned images…");
+    private void readFolder(Uri tree,boolean pdfOnly){
+        setBusy(true,pdfOnly?"Looking for PDFs…":"Looking for scanned images…");
         worker.execute(()->{
             try{
                 String id=DocumentsContract.getTreeDocumentId(tree);
@@ -375,7 +476,7 @@ public class MainActivity extends Activity {
                     if(cursor==null)throw new IOException("Cannot read folder");
                     while(cursor.moveToNext()){
                         String name=cursor.getString(1);
-                        if(!FolderOrder.accept(name)||DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(2)))continue;
+                        if(!(pdfOnly?FolderOrder.pdf(name):FolderOrder.accept(name))||DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(2)))continue;
                         names.add(name);
                         images.add(DocumentsContract.buildDocumentUriUsingTree(tree,cursor.getString(0)));
                     }
@@ -385,13 +486,13 @@ public class MainActivity extends Activity {
                 Collections.sort(order,(a,b)->FolderOrder.compare(names.get(a),names.get(b)));
                 runOnUiThread(()->{
                     if(isDestroyed()||isFinishing())return;
-                    setBusy(false,order.size()+" images found");
-                    if(order.isEmpty()){toast("No JPEG or PNG images here. Choose the folder containing the files.");return;}
+                    setBusy(false,order.size()+" files found");
+                    if(order.isEmpty()){toast(pdfOnly?"No PDFs here. Choose the folder containing the files.":"No JPEG or PNG images here. Choose the folder containing the files.");return;}
                     String[] labels=new String[order.size()];
                     boolean[] checked=new boolean[labels.length];
                     Arrays.fill(checked,true);
                     for(int i=0;i<labels.length;i++)labels[i]=names.get(order.get(i));
-                    AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Import in filename order")
+                    AlertDialog dialog=new AlertDialog.Builder(this).setTitle(pdfOnly?"Import PDFs as scanned pages":"Import in filename order")
                         .setMultiChoiceItems(labels,checked,(d,i,on)->checked[i]=on)
                         .setNeutralButton("Clear all",null).setNegativeButton("Cancel",null)
                         .setPositiveButton("Next",null).show();
@@ -409,8 +510,9 @@ public class MainActivity extends Activity {
                             selected.add(images.get(order.get(i)));
                             titles.add(labels[i].substring(0,labels[i].lastIndexOf('.')));
                         }
-                        if(selected.isEmpty()){toast("Select at least one image");return;}
+                        if(selected.isEmpty()){toast("Select at least one file");return;}
                         dialog.dismiss();
+                        if(pdfOnly){importPdfs(selected,titles);return;}
                         new AlertDialog.Builder(this).setTitle("Import "+selected.size()+" image(s)")
                             .setItems(new String[]{"Separate documents",selected.size()>20?"Group into scans of 20 pages":"One multi-page scan"},
                                 (d,i)->importFolder(selected,titles,i==0?1:20))

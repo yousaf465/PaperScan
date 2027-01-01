@@ -10,6 +10,12 @@ final class FolderOrder {
         String lower=name.toLowerCase(Locale.ROOT);
         return lower.endsWith(".jpg")||lower.endsWith(".jpeg")||lower.endsWith(".png");
     }
+    static boolean pdf(String name){
+        return name!=null&&!name.startsWith(".")&&name.toLowerCase(Locale.ROOT).endsWith(".pdf");
+    }
+    static String partTitle(String title,int start,int count){
+        return count<=20?title:title+" (pages "+(start+1)+"–"+Math.min(count,start+20)+")";
+    }
     static int compare(String a,String b){
         Matcher x=PARTS.matcher(a),y=PARTS.matcher(b);
         while(x.find()){
