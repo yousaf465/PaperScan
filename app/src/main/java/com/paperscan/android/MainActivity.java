@@ -126,7 +126,7 @@ public class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
         LinearLayout mast=new LinearLayout(this);mast.setGravity(Gravity.CENTER_VERTICAL);mast.setBackgroundColor(INK);mast.setPadding(dp(19),dp(10),dp(19),dp(10));
         TextView mark=text("▤",26,0xffc9e8d8,false);mark.setGravity(Gravity.CENTER);mark.setBackground(rounded(INK,10,0xff9ab6b3));mast.addView(mark,new LinearLayout.LayoutParams(dp(36),dp(36)));
-        LinearLayout brand=new LinearLayout(this);brand.setOrientation(LinearLayout.VERTICAL);brand.setPadding(dp(11),0,0,0);brand.addView(text("PaperScan"+installedVersionSuffix(),16,Color.WHITE,true));brand.addView(text("Document scanner",12,0xffcbd6df,false));mast.addView(brand,new LinearLayout.LayoutParams(0,-2,1));root.addView(mast,new LinearLayout.LayoutParams(-1,dp(65)));
+        LinearLayout brand=new LinearLayout(this);brand.setOrientation(LinearLayout.VERTICAL);brand.setPadding(dp(11),0,0,0);brand.addView(text("PaperScan Stable"+installedVersionSuffix(),16,Color.WHITE,true));brand.addView(text("Document scanner",12,0xffcbd6df,false));mast.addView(brand,new LinearLayout.LayoutParams(0,-2,1));root.addView(mast,new LinearLayout.LayoutParams(-1,dp(65)));
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
         content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(18), dp(16), dp(18), dp(24)); scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
