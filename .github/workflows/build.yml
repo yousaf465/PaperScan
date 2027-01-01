@@ -46,6 +46,27 @@ jobs:
           chmod 600 "$HOME/.android/debug.keystore"
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey
       - run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+      - name: Verify in-place upgrade compatibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          previous="$RUNNER_TEMP/previous.apk"
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --output "$previous" --clobber
+          check_apk() {
+            local cert info
+            cert=$("$tools/apksigner" verify --print-certs "$1" | awk '/^Signer #1 certificate SHA-256 digest:/ {print tolower($NF)}')
+            test "$cert" = 'ac91b373856cda0bb737428c493bfd83adc7a1674b8c14f158410a3e7b87324a' || { echo "::error::Unexpected signing certificate" >&2; return 1; }
+            info=$("$tools/aapt" dump badging "$1" | sed -n '/^package: /p')
+            echo "$info" >&2
+            [[ "$info" == "package: name='com.paperscan.android' "* ]] || return 1
+            sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$info"
+          }
+          old=$(check_apk "$previous")
+          new=$(check_apk app/build/outputs/apk/debug/app-debug.apk)
+          [[ "$old" =~ ^[0-9]+$ && "$new" =~ ^[0-9]+$ && "$new" -gt "$old" ]] || { echo "::error::Increase versionCode before publishing"; exit 1; }
+          echo "Verified package and signing certificate for upgrade $old -> $new"
       - uses: actions/upload-artifact@v4
         with:
           name: PaperScan-debug-apk
@@ -66,5 +87,5 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" "$APK.sha256" --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" "$APK" "$APK.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PaperScan v${VERSION} (build ${GITHUB_RUN_NUMBER})" --notes "Installable debug-signed Android APK. Export existing scans before uninstalling an older version if signing keys differ." --latest
+            gh release create "$TAG" "$APK" "$APK.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PaperScan v${VERSION} (build ${GITHUB_RUN_NUMBER})" --notes "Install over the previous official build and choose Update. Keep the installed app and its data if Android refuses the update." --latest
           fi
