@@ -5,7 +5,7 @@ Android document scanner: automatic crop, multi-page scanning, local document ga
 Android 6.0+, Google Play services and 1.7 GB RAM. Scanner may require an initial download.
 
 ## Updating PaperScan
-Download the APK from the latest GitHub release and choose Update. Keep the existing app installed. The build checks the APK certificate, package ID and increasing version code against the previous release. Earlier builds signed with other keys require their original key to upgrade directly. Back up important scans before changing installations.
+PaperScan Stable installs alongside legacy versions through 1.8 because their APK signing keys varied. Keep the old app installed. Open each scan there and share JPEG (all pages for multi-page documents) to PaperScan Stable. Check the imported pages before removing anything. Titles and edited OCR text do not transfer. Future Stable releases verify the package, signing certificate and increasing version code.
 
 ## Share scanned files
 Tap Share scanned files or long press a document in the gallery and choose Share. Send searchable PDFs, current/all page JPEG or PNG images, or recognized TXT using Android's share sheet. Supported destinations depend on installed apps. Temporary share copies are stored in private cache and older copies are removed on subsequent sharing; recipients receive read-only content URI access. No storage permission is required.

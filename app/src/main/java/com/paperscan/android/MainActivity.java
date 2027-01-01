@@ -92,6 +92,7 @@ public class MainActivity extends Activity {
         if (session != null) loadSavedText();
         showPage();
         status.setText(pageCount == 0 ? "Ready to scan" : "Last scan restored");
+        if(state==null)receivePages(getIntent());
     }
 
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -324,6 +325,25 @@ public class MainActivity extends Activity {
         });
     }
 
+    @SuppressWarnings("deprecation")
+    private void receivePages(Intent intent){
+        List<Uri> pages=new ArrayList<>();
+        if(Intent.ACTION_SEND.equals(intent.getAction())){
+            Uri uri=intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if(uri!=null)pages.add(uri);
+        }else if(Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())){
+            ArrayList<Uri> list=intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if(list!=null)pages.addAll(list);
+        }else return;
+        if(pages.isEmpty()||pages.size()>20){toast("Share 1 to 20 JPEG pages at a time");return;}
+        for(Uri uri:pages)if(uri==null||!"content".equals(uri.getScheme())||
+            (getPackageName()+".files").equals(uri.getAuthority())){toast("Invalid image source");return;}
+        new AlertDialog.Builder(this).setTitle("Import "+pages.size()+" page(s)?")
+            .setMessage("Save as a new scan in PaperScan Stable. The original stays in the sending app.")
+            .setNegativeButton("Cancel",(d,i)->finish())
+            .setPositiveButton("Import",(d,i)->storeScan(pages,null)).show();
+    }
+
     private void storeScan(List<Uri> images,Uri pdfUri) {
         setBusy(true,"Saving scanned pages…");
         worker.execute(()->{
@@ -331,7 +351,12 @@ public class MainActivity extends Activity {
             try {
                 if(!dir.mkdir())throw new IOException("Cannot create scan folder");
                 for(int i=0;i<images.size();i++)copyUri(images.get(i),pageFile(dir,i));
-                copyUri(pdfUri,new File(dir,"document.pdf"));
+                if(pdfUri!=null)copyUri(pdfUri,new File(dir,"document.pdf"));
+                else{
+                    List<File> files=new ArrayList<>();
+                    for(int i=0;i<images.size();i++)files.add(pageFile(dir,i));
+                    ScanExport.pdf(getApplicationContext(),files,new File(dir,"document.pdf"),false);
+                }
                 if(!prefs.edit().putString("session",dir.getName()).putInt("pages",images.size()).commit())throw new IOException("Cannot save scan index");
                 // Existing scans remain in the gallery.
                 runOnUiThread(()->{session=dir;pageCount=images.size();page=0;setDocumentText("");showPage();setBusy(false,"Scan ready · "+pageCount+" page(s)");});
