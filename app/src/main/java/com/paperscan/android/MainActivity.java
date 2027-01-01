@@ -68,7 +68,7 @@ public class MainActivity extends Activity {
     private EditText ocrText;
     private static final int APPEND=102;
     private String appendTarget;
-    private Button addPages, enhance, scanButton, prev, next, deletePage, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename, share;
+    private Button merge, addPages, enhance, scanButton, prev, next, deletePage, jpeg, png, pdf, recognize, copy, txt, clear, gallery, rename, share;
     private TextView documentTitle;
     private boolean textDirty, loadingText;
     private ProgressBar progress;
@@ -81,6 +81,7 @@ public class MainActivity extends Activity {
         restoreScan();
         if (state != null) {
             page = Math.max(0, Math.min(state.getInt("page"), pageCount - 1));
+            preparedPath=state.getString("preparedPath");
             appendTarget=state.getString("appendTarget");
             pendingKind = state.getString("pendingKind");
             pendingPage = state.getInt("pendingPage");
@@ -167,9 +168,18 @@ public class MainActivity extends Activity {
         deletePage=button("Delete this page",false,v->confirmDeletePage());add(deletePage,6);
         enhance=button("Enhance document",false,v->showEnhancement());add(enhance,8);
         add(text("Export", 19, INK, true), 18);
-        add(text("Images: current page. Searchable PDF: all pages with automatic English OCR.", 13, MUTED, false), 4);
-        jpeg = button("JPEG", false, v -> requestSave("jpeg")); png = button("PNG", false, v -> requestSave("png"));
-        pdf = button("PDF + OCR", false, v -> requestSave("pdf")); add(row(jpeg,png,pdf), 8);
+        add(text("Compressed PDFs are image-only. Under 1 MB may reduce fine detail.", 13, MUTED, false), 4);
+        jpeg = button("JPEG", false, v -> {
+            if(pageCount==1)requestSave("jpeg");
+            else new AlertDialog.Builder(this).setTitle("JPEG").setItems(new String[]{"Current page","All pages in one long JPEG"},(d,i)->{
+                if(i==0)requestSave("jpeg");else combine(Collections.singletonList(session),2,false);
+            }).show();
+        }); png = button("PNG", false, v -> requestSave("png"));
+        pdf = button("PDF", false, v -> new AlertDialog.Builder(this).setTitle("PDF · all pages")
+            .setItems(new String[]{"Searchable PDF + OCR","Compressed PDF","PDF under 1 MB"},(d,i)->{
+                if(i==0)requestSave("pdf");else combine(Collections.singletonList(session),i-1,false);
+            }).show()); add(row(jpeg,png,pdf), 8);
+        merge=button("Merge scans · PDF or JPEG",false,v->openGallery(true));add(merge,8);
         share=button("Share scanned files",true,v->chooseShare());add(share,8);
         add(text("Text recognition", 19, INK, true), 20);
         languagePicker=new Spinner(this);
@@ -234,6 +244,7 @@ public class MainActivity extends Activity {
         if(scanButton==null||clear==null)return;
         boolean has=pageCount>0 && !busy;
         scanButton.setEnabled(!busy);gallery.setEnabled(!busy);rename.setEnabled(has); prev.setEnabled(has&&page>0); next.setEnabled(has&&page+1<pageCount);
+        merge.setEnabled(!busy);
         addPages.setVisibility(pageCount>0?View.VISIBLE:View.GONE);
         addPages.setEnabled(has);
         deletePage.setVisibility(pageCount>1?View.VISIBLE:View.GONE);
@@ -273,7 +284,7 @@ public class MainActivity extends Activity {
                 appendTarget=null;
                 appendScan(images,scan.getPdf().getUri());
             }else storeScan(images,scan.getPdf().getUri());
-        } else if(request==SAVE) {
+        } else if(request==SAVE_COMBINED){saveCombined(result==RESULT_OK&&data!=null?data.getData():null);} else if(request==SAVE) {
             String kind=pendingKind; int index=pendingPage; String name=pendingSession; String text=pendingText;
             pendingKind=null;pendingSession=null;pendingText=null;
             if(result!=RESULT_OK||data==null||data.getData()==null){setBusy(false,"Export cancelled");return;}
@@ -334,6 +345,96 @@ public class MainActivity extends Activity {
         }
         if(dest.length()==0)throw new IOException("Empty scan data");
     }
+    private static final int SAVE_COMBINED=103;
+    private String preparedPath;
+    private void selectMerge(List<GalleryEntry> docs){
+        if(docs.isEmpty()){toast("No saved scans");return;}
+        String[] names=new String[docs.size()];
+        for(int i=0;i<names.length;i++)names[i]=docs.get(i).title+" · "+docs.get(i).details;
+        List<File> selected=new ArrayList<>();
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Select scans in merge order")
+            .setMultiChoiceItems(names,null,(d,i,on)->{
+                File file=docs.get(i).dir;
+                if(on)selected.add(file);else selected.remove(file);
+            }).setNegativeButton("Cancel",null).setPositiveButton("Next",null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(selected.isEmpty()){toast("Select at least one scan");return;}
+            dialog.dismiss();
+            new AlertDialog.Builder(this).setTitle("Merge into one file")
+                .setItems(new String[]{"Compressed PDF","PDF under 1 MB","Long JPEG"},(d,i)->combine(selected,i,false))
+                .setNegativeButton("Cancel",null).show();
+        });
+    }
+
+    private void combine(List<File> docs,int mode,boolean shareNow){
+        if(busy||!saveEditedText())return;
+        String base=docs.size()>1?"Merged scans":titleFor(docs.get(0)).replaceAll("[^\\p{L}\\p{N} ._-]","_");
+        String filename=base+(mode==2?"-combined.jpg":mode==1?"-under-1MB.pdf":"-compressed.pdf");
+        setBusy(true,"Preparing "+filename);
+        worker.execute(()->{
+            File batch=new File(new File(getCacheDir(),"shared-scans"),UUID.randomUUID().toString());
+            File output=new File(batch,filename);
+            try{
+                if(!batch.mkdirs())throw new IOException("Cannot create export folder");
+                List<File> pages=new ArrayList<>();
+                for(File dir:docs){
+                    int n=validPageCount(dir);
+                    if(n==0)throw new IOException("Scan unavailable");
+                    for(int i=0;i<n;i++)pages.add(pageFile(dir,i));
+                }
+                if(mode==2)ScanExport.jpeg(pages,output);
+                else ScanExport.pdf(getApplicationContext(),pages,output,mode==1);
+                runOnUiThread(()->{
+                    if(isDestroyed()||isFinishing()){deleteTree(batch);return;}
+                    setBusy(false,"Export ready");
+                    String mime=mode==2?"image/jpeg":"application/pdf";
+                    if(shareNow){shareCombined(output,mime);return;}
+                    new AlertDialog.Builder(this).setTitle(filename)
+                        .setMessage(pages.size()+" pages · "+((output.length()+999)/1000)+" KB"+(mode==2?"":"\nImage-only PDF"))
+                        .setPositiveButton("Save",(d,w)->{
+                            preparedPath=output.getAbsolutePath();
+                            setBusy(true,"Choose where to save…");
+                            try{startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType(mime)
+                                .putExtra(Intent.EXTRA_TITLE,filename),SAVE_COMBINED);}
+                            catch(Exception e){preparedPath=null;deleteTree(batch);fail("Cannot open file picker",e);}
+                        }).setNeutralButton("Share",(d,w)->shareCombined(output,mime))
+                        .setNegativeButton("Cancel",(d,w)->deleteTree(batch))
+                        .setOnCancelListener(d->deleteTree(batch)).show();
+                });
+            }catch(Exception|OutOfMemoryError e){
+                deleteTree(batch);
+                runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())fail("Cannot combine pages",e);});
+            }
+        });
+    }
+
+    private void shareCombined(File output,String mime){
+        try{
+            Uri uri=FileProvider.getUriForFile(this,getPackageName()+".files",output);
+            Intent send=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newUri(getContentResolver(),output.getName(),uri));
+            startActivity(Intent.createChooser(send,"Share file"));
+        }catch(Exception e){fail("Cannot share file",e);}
+    }
+
+    private void saveCombined(Uri uri){
+        if(preparedPath==null){setBusy(false,"Export expired. Try again.");return;}
+        File source=new File(preparedPath);
+        preparedPath=null;
+        if(uri==null){deleteTree(source.getParentFile());setBusy(false,"Export cancelled");return;}
+        setBusy(true,"Saving file…");
+        worker.execute(()->{
+            try(InputStream in=new FileInputStream(source);OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                if(out==null)throw new IOException("Cannot open destination");
+                transfer(in,out);
+            }catch(Exception e){runOnUiThread(()->fail("Save failed",e));return;}
+            finally{deleteTree(source.getParentFile());}
+            runOnUiThread(()->setBusy(false,"File saved"));
+        });
+    }
+
     private void requestSave(String kind) {
         if(busy||session==null)return;
         if(!saveEditedText())return;
@@ -387,11 +488,16 @@ public class MainActivity extends Activity {
         if(busy||session==null||!saveEditedText())return;
         ArrayList<String> options=new ArrayList<>(Arrays.asList("Searchable PDF · all pages","JPEG · current page","PNG · current page"));
         if(pageCount>1){options.add("JPEG · all pages");options.add("PNG · all pages");}
+        options.add("Compressed PDF");options.add("PDF under 1 MB");
+        if(pageCount>1)options.add("Long JPEG · all pages");
         options.add("Recognized text · TXT");
         new AlertDialog.Builder(this).setTitle("Share "+titleFor(session))
             .setItems(options.toArray(new String[0]),(d,index)->{
                 String choice=options.get(index);
-                if(choice.startsWith("Searchable"))prepareShare("pdf",true);
+                if(choice.startsWith("Compressed"))combine(Collections.singletonList(session),0,true);
+                else if(choice.startsWith("PDF under"))combine(Collections.singletonList(session),1,true);
+                else if(choice.startsWith("Long JPEG"))combine(Collections.singletonList(session),2,true);
+                else if(choice.startsWith("Searchable"))prepareShare("pdf",true);
                 else if(choice.startsWith("JPEG"))prepareShare("jpeg",choice.contains("all pages"));
                 else if(choice.startsWith("PNG"))prepareShare("png",choice.contains("all pages"));
                 else prepareShare("txt",true);
@@ -668,7 +774,8 @@ public class MainActivity extends Activity {
         return name.isEmpty()?"Scan "+new SimpleDateFormat("yyyy-MM-dd HH-mm-ss",Locale.US).format(new Date(new File(dir,"document.pdf").lastModified())):name;
     }
     private static class GalleryEntry{File dir;String title,details,searchable;}
-    private void openGallery(){
+    private void openGallery(){openGallery(false);}
+    private void openGallery(boolean merging){
         if(busy||!saveEditedText())return;
         setBusy(true,"Loading gallery…");
         worker.execute(()->{
@@ -681,7 +788,7 @@ public class MainActivity extends Activity {
                 e.searchable=(e.title+" "+readText(new File(dir,"ocr.txt"))+" "+readText(new File(dir,"pdf-ocr.txt"))).toLowerCase(Locale.ROOT);docs.add(e);
             }
             Collections.sort(docs,(a,b)->Long.compare(new File(b.dir,"document.pdf").lastModified(),new File(a.dir,"document.pdf").lastModified()));
-            runOnUiThread(()->{setBusy(false,docs.size()+" saved document(s)");if(!isFinishing()&&!isDestroyed())showGallery(docs);});
+            runOnUiThread(()->{setBusy(false,docs.size()+" saved document(s)");if(!isFinishing()&&!isDestroyed()){if(merging)selectMerge(docs);else showGallery(docs);}});
         });
     }
     private void showGallery(List<GalleryEntry> docs){
@@ -748,6 +855,6 @@ public class MainActivity extends Activity {
     }
     @Override protected void onPause(){if(!busy)saveEditedText();super.onPause();}
     private static void deleteTree(File f){File[] children=f.listFiles();if(children!=null)for(File child:children)deleteTree(child);f.delete();}
-    @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("appendTarget",appendTarget);out.putInt("page",page);out.putString("pendingKind",pendingKind);out.putInt("pendingPage",pendingPage);out.putString("pendingSession",pendingSession);out.putString("pendingText",pendingText);}
+    @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putString("preparedPath",preparedPath);out.putString("appendTarget",appendTarget);out.putInt("page",page);out.putString("pendingKind",pendingKind);out.putInt("pendingPage",pendingPage);out.putString("pendingSession",pendingSession);out.putString("pendingText",pendingText);}
     @Override protected void onDestroy(){worker.shutdown();super.onDestroy();}
 }
